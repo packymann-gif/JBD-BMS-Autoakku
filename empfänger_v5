@@ -1,4 +1,4 @@
-
+# Code-Version: v5-receiver-build-fix-r1
 esphome:
   name: c6-allinone
   friendly_name: C6 All-in-One v5 BMS + Funk
@@ -223,8 +223,8 @@ remote_receiver:
             id(jbd_timestamp_valid) = id(jbd_sample_epoch) >= 1700000000UL;
             id(jbd_epoch_hi_valid) = false;
             id(jbd_sample_epoch_sensor).publish_state(id(jbd_sample_epoch));
-            ESP_LOGI("JBD_RTC", "Messzeitstempel empfangen: %u",
-                     id(jbd_sample_epoch));
+            ESP_LOGI("JBD_RTC", "Messzeitstempel empfangen: %lu",
+                     static_cast<unsigned long>(id(jbd_sample_epoch)));
             return;
           }
           // Historische Datensätze verwenden eigene IDs und beeinflussen
@@ -267,13 +267,13 @@ remote_receiver:
             if (b1 == 132) {
               if (id(jbd_history_mask) == 0x000FFFFFUL) {
                 ESP_LOGI("JBD_HISTORY",
-                         "Historischer Datensatz vollständig; Epoch %u",
-                         id(jbd_history_epoch));
+                         "Historischer Datensatz vollständig; Epoch %lu",
+                         static_cast<unsigned long>(id(jbd_history_epoch)));
                 id(jbd_influx_history_write).execute();
               } else {
                 ESP_LOGW("JBD_HISTORY",
-                         "Historischer Datensatz unvollständig (Maske 0x%05X) - verworfen",
-                         id(jbd_history_mask));
+                         "Historischer Datensatz unvollständig (Maske 0x%05lX) - verworfen",
+                         static_cast<unsigned long>(id(jbd_history_mask)));
               }
               id(jbd_history_timestamp_valid) = false;
             }
@@ -664,9 +664,9 @@ globals:
     initial_value: '0'
 
   - id: jbd_history_values
-    type: int16_t[20]
+    type: std::vector<int16_t>
     restore_value: no
-    initial_value: '{}'
+    initial_value: 'std::vector<int16_t>(20, 0)'
 
   # Textpuffer
   - id: jbd_model_buffer
@@ -1437,8 +1437,8 @@ script:
 
             line += " ";
             line += std::to_string(id(jbd_history_epoch));
-            ESP_LOGI("JBD_INFLUX", "Schreibe historischen BMS-Satz: Epoch %u",
-                     id(jbd_history_epoch));
+            ESP_LOGI("JBD_INFLUX", "Schreibe historischen BMS-Satz: Epoch %lu",
+                     static_cast<unsigned long>(id(jbd_history_epoch)));
             return line;
           on_response:
             then:
@@ -1511,8 +1511,8 @@ script:
 
             line += " ";
             line += std::to_string(id(jbd_sample_epoch));
-            ESP_LOGI("JBD_INFLUX", "Schreibe BMS-Messsatz mit Epoch %u",
-                     id(jbd_sample_epoch));
+            ESP_LOGI("JBD_INFLUX", "Schreibe BMS-Messsatz mit Epoch %lu",
+                     static_cast<unsigned long>(id(jbd_sample_epoch)));
             return line;
           on_response:
             then:
