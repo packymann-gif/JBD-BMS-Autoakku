@@ -1004,6 +1004,7 @@ text_sensor:
   - platform: template
     name: "JBD BMS History Event"
     id: jbd_bms_history_event
+    entity_category: diagnostic
     update_interval: never
 
   - platform: template
