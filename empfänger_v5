@@ -1,4 +1,4 @@
-# Code-Version: v5-receiver-build-fix-r1
+# Code-Version: v5-receiver-raw-protocol-fix-r2
 esphome:
   name: c6-allinone
   friendly_name: C6 All-in-One v5 BMS + Funk
@@ -124,21 +124,44 @@ remote_receiver:
     number: GPIO1
     inverted: false
   dump:
-    - rc_switch
+    - raw
   tolerance: 50%
   filter: 250us
   idle: 4ms
 
-  # JBD-BMS: 40 Bit, Protokoll 1
-  on_rc_switch:
+  # JBD-BMS: eigenes 40-Bit-Rohprotokoll (kein RCSwitch-Protokoll)
+  on_raw:
     then:
       - lambda: |-
-          // Nur unser 40-Bit-BMS-Protokoll berücksichtigen.
-          if (x.protocol != 1) {
+          // Senderformat: 4000us/-4000us Präambel, danach 40 Bits.
+          // Bit 1 = langer Mark / kurzer Space, Bit 0 = kurzer Mark / langer Space.
+          if (x.size() < 82)
             return;
-          }
 
-          const uint64_t packet = x.code;
+          if (x[0] < 2500 || x[0] > 5500 ||
+              x[1] > -2500 || x[1] < -5500)
+            return;
+
+          uint64_t packet = 0;
+          for (size_t bit = 0; bit < 40; bit++) {
+            const int32_t mark = x[2 + bit * 2];
+            const int32_t space = -x[3 + bit * 2];
+
+            if (mark < 150 || mark > 1500 ||
+                space < 150 || space > 1500)
+              return;
+
+            bool value;
+            if (mark > space * 1.25f) {
+              value = true;
+            } else if (space > mark * 1.25f) {
+              value = false;
+            } else {
+              return;
+            }
+
+            packet = (packet << 1) | (value ? 1ULL : 0ULL);
+          }
 
           // Die ersten 8 Bit müssen 0xA5 sein.
           const uint8_t b0 = (packet >> 32) & 0xFF;
