@@ -1,4 +1,4 @@
-# Code-Version: v5-receiver-build-fix-r1
+# Code-Version: v5-receiver-build-fix-r0
 esphome:
   name: c6-allinone
   friendly_name: C6 All-in-One v5 BMS + Funk r1
