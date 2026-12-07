@@ -425,7 +425,48 @@ remote_receiver:
           // Nach dem letzten numerischen Messwert ist der Snapshot komplett.
           // Der Zeitstempel wurde unmittelbar davor vom Sender übertragen.
           if (b1 == 20 && id(jbd_timestamp_valid)) {
-
+            // Vollständigen Live-Messsatz mit Sender-RTC-Zeit an HA übergeben.
+            auto raw_value = [](float value, float scale, bool valid) -> int16_t {
+              if (!valid || !std::isfinite(value))
+                return (int16_t)-32768;
+              const float scaled = value * scale;
+              if (scaled < -32767.0f || scaled > 32767.0f)
+                return (int16_t)-32768;
+              return (int16_t)lroundf(scaled);
+            };
+            const int16_t values[20] = {
+              raw_value(id(jbd_cell_count).state, 1, id(jbd_cell_count).has_state()),
+              raw_value(id(jbd_total_voltage).state, 100, id(jbd_total_voltage).has_state()),
+              raw_value(id(jbd_current).state, 100, id(jbd_current).has_state()),
+              raw_value(id(jbd_power).state, 10, id(jbd_power).has_state()),
+              raw_value(id(jbd_soc).state, 10, id(jbd_soc).has_state()),
+              raw_value(id(jbd_nominal_capacity).state, 10, id(jbd_nominal_capacity).has_state()),
+              raw_value(id(jbd_remaining_capacity).state, 10, id(jbd_remaining_capacity).has_state()),
+              raw_value(id(jbd_cycles).state, 1, id(jbd_cycles).has_state()),
+              raw_value(id(jbd_avg_cell).state, 1000, id(jbd_avg_cell).has_state()),
+              raw_value(id(jbd_min_cell).state, 1000, id(jbd_min_cell).has_state()),
+              raw_value(id(jbd_max_cell).state, 1000, id(jbd_max_cell).has_state()),
+              raw_value(id(jbd_delta_cell).state, 1000, id(jbd_delta_cell).has_state()),
+              raw_value(id(jbd_min_cell_number).state, 1, id(jbd_min_cell_number).has_state()),
+              raw_value(id(jbd_max_cell_number).state, 1, id(jbd_max_cell_number).has_state()),
+              raw_value(id(jbd_temp1).state, 10, id(jbd_temp1).has_state()),
+              raw_value(id(jbd_temp2).state, 10, id(jbd_temp2).has_state()),
+              raw_value(id(jbd_cell_voltage_1).state, 1000, id(jbd_cell_voltage_1).has_state()),
+              raw_value(id(jbd_cell_voltage_2).state, 1000, id(jbd_cell_voltage_2).has_state()),
+              raw_value(id(jbd_cell_voltage_3).state, 1000, id(jbd_cell_voltage_3).has_state()),
+              raw_value(id(jbd_cell_voltage_4).state, 1000, id(jbd_cell_voltage_4).has_state())
+            };
+            char payload[256];
+            snprintf(payload, sizeof(payload),
+                     "{\\"epoch\\":%lu,\\"raw\\":[",
+                     static_cast<unsigned long>(id(jbd_sample_epoch)));
+            for (uint8_t i = 0; i < 20; i++) {
+              char item[16];
+              snprintf(item, sizeof(item), "%s%d", i ? "," : "", (int)values[i]);
+              strncat(payload, item, sizeof(payload) - strlen(payload) - 1);
+            }
+            strncat(payload, "]}", sizeof(payload) - strlen(payload) - 1);
+            id(jbd_bms_history_event).publish_state(payload);
           }
 
           // --------------------------------------------------
