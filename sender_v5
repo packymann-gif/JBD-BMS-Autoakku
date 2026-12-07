@@ -16,6 +16,61 @@ esphome:
     then:
       - ds3231.read_time:
           id: rtc_time
+      - lambda: |-
+          // Falls die RTC noch nie gestellt wurde (z.B. neue Knopfzelle),
+          // einmalig die UTC-Buildzeit als Startzeit verwenden.
+          auto rtc_now = id(rtc_time).now();
+          if (!rtc_now.is_valid()) {
+            const char *build_date = __DATE__;
+            const char *build_time = __TIME__;
+            char month_text[4] = {0};
+            int day = 0, year = 0, hour = 0, minute = 0, second = 0;
+            if (sscanf(build_date, "%3s %d %d", month_text, &day, &year) != 3 ||
+                sscanf(build_time, "%d:%d:%d", &hour, &minute, &second) != 3) {
+              ESP_LOGE("rtc", "Build-Zeit konnte nicht gelesen werden.");
+              return;
+            }
+            const char *months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+            const char *month_pos = strstr(months, month_text);
+            if (month_pos == nullptr) {
+              ESP_LOGE("rtc", "Build-Monat ungueltig.");
+              return;
+            }
+            const int month = (month_pos - months) / 3 + 1;
+
+            // Gregorianisches Datum direkt in Unix-UTC umrechnen.
+            int y = year;
+            y -= (month <= 2);
+            const int era = (y >= 0 ? y : y - 399) / 400;
+            const unsigned yoe = (unsigned)(y - era * 400);
+            const unsigned doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5
+                                 + day - 1;
+            const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+            const int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
+            const int64_t epoch = days * 86400LL + hour * 3600LL
+                                  + minute * 60LL + second;
+            struct timeval tv;
+            tv.tv_sec = (time_t)epoch;
+            tv.tv_usec = 0;
+            if (settimeofday(&tv, nullptr) == 0) {
+              id(rtc_needs_write) = true;
+              ESP_LOGW("rtc", "RTC war ungestellt. Setze einmalig auf Build-UTC: %s %s",
+                       build_date, build_time);
+            } else {
+              ESP_LOGE("rtc", "Systemzeit konnte nicht gesetzt werden.");
+            }
+          } else {
+            ESP_LOGI("rtc", "Vorhandene RTC-Zeit ist gueltig; keine Neueinstellung.");
+          }
+      - if:
+          condition:
+            lambda: return id(rtc_needs_write);
+          then:
+            - ds3231.write_time:
+                id: rtc_time
+            - lambda: |-
+                id(rtc_needs_write) = false;
+                ESP_LOGI("rtc", "Build-Zeit wurde in den DS3231 geschrieben.");
       - delay: 250ms
       - ds3231.set_alarm_1:
           id: rtc_hub
@@ -104,6 +159,11 @@ deep_sleep:
 
 globals:
   - id: tx_done
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: rtc_needs_write
     type: bool
     restore_value: no
     initial_value: "false"
