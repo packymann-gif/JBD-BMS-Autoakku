@@ -1,3 +1,4 @@
+# Code-Version: v5-rtc-local-buildtime-fix (Basis-Commit 16337502477a5cfbbfe00d35134cf4e5ccc3546d)
 
 substitutions:
   device_name: jbd-test-bms-v5-auto
@@ -17,8 +18,8 @@ esphome:
       - ds3231.read_time:
           id: rtc_time
       - lambda: |-
-          // Falls die RTC noch nie gestellt wurde (z.B. neue Knopfzelle),
-          // einmalig die UTC-Buildzeit als Startzeit verwenden.
+          // __DATE__/__TIME__ stammen vom lokalen Build-Rechner (Europe/Berlin).
+          // Die lokale Buildzeit wird anhand der CET/CEST-Regeln nach UTC umgerechnet.
           auto rtc_now = id(rtc_time).now();
           if (!rtc_now.is_valid()) {
             const char *build_date = __DATE__;
@@ -38,7 +39,7 @@ esphome:
             }
             const int month = (month_pos - months) / 3 + 1;
 
-            // Gregorianisches Datum direkt in Unix-UTC umrechnen.
+            // Lokales Kalenderdatum zunächst wie UTC in Unix-Sekunden umrechnen.
             int y = year;
             y -= (month <= 2);
             const int era = (y >= 0 ? y : y - 399) / 400;
@@ -47,8 +48,32 @@ esphome:
                                  + day - 1;
             const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
             const int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
-            const int64_t epoch = days * 86400LL + hour * 3600LL
-                                  + minute * 60LL + second;
+            const int64_t local_epoch = days * 86400LL + hour * 3600LL
+                                        + minute * 60LL + second;
+
+            // Letzter Sonntag im März/Oktober: Beginn 02:00 bzw. Ende 03:00 Ortszeit.
+            auto weekday_sunday0 = [](int64_t day_number) -> int {
+              int w = (int)((day_number + 4) % 7);
+              return w < 0 ? w + 7 : w;
+            };
+            auto days_from_civil = [](int yy, unsigned mm, unsigned dd) -> int64_t {
+              yy -= (mm <= 2);
+              const int ee = (yy >= 0 ? yy : yy - 399) / 400;
+              const unsigned yo = (unsigned)(yy - ee * 400);
+              const unsigned doy2 = (153 * (mm + (mm > 2 ? -3 : 9)) + 2) / 5 + dd - 1;
+              const unsigned doe2 = yo * 365 + yo / 4 - yo / 100 + doy2;
+              return (int64_t)ee * 146097 + (int64_t)doe2 - 719468;
+            };
+            const int march_last_sunday = 31 - weekday_sunday0(days_from_civil(year, 3, 31));
+            const int october_last_sunday = 31 - weekday_sunday0(days_from_civil(year, 10, 31));
+            const bool summer_time =
+                (month > 3 && month < 10) ||
+                (month == 3 && (day > march_last_sunday ||
+                                (day == march_last_sunday && hour >= 2))) ||
+                (month == 10 && (day < october_last_sunday ||
+                                 (day == october_last_sunday && hour < 3)));
+            const int utc_offset_seconds = summer_time ? 7200 : 3600;
+            const int64_t epoch = local_epoch - utc_offset_seconds;
             struct timeval tv;
             tv.tv_sec = (time_t)epoch;
             tv.tv_usec = 0;
