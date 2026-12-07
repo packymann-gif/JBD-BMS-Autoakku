@@ -70,7 +70,7 @@ esphome:
                                rtc.year, rtc.month, rtc.day_of_month, rtc.hour, rtc.minute, rtc.second,
                                (unsigned) rtc.timestamp);
                       ESP_LOGI("rtc", "RTC minus NTP: %+d Sekunden", diff);
-                      if (std::abs(diff) <= 3) {
+                      if (diff >= -3 && diff <= 3) {
                         ESP_LOGI("rtc", "RTC-Pruefung BESTANDEN: DS3231 stimmt mit NTP ueberein.");
                       } else {
                         ESP_LOGE("rtc", "RTC-Pruefung FEHLGESCHLAGEN: DS3231 weicht um %+d Sekunden von NTP ab.", diff);
