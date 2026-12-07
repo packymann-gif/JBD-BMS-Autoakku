@@ -1,4 +1,4 @@
-# Code-Version: v5-rtc-local-buildtime-fix (Basis-Commit 16337502477a5cfbbfe00d35134cf4e5ccc3546d)
+# Code-Version: v5-rtc-one-time-migration-fix (Basis-Commit f87ce3cca2f3239c7393117954da02ef3c9030e1)
 
 substitutions:
   device_name: jbd-test-bms-v5-auto
@@ -84,6 +84,19 @@ esphome:
             } else {
               ESP_LOGE("rtc", "Systemzeit konnte nicht gesetzt werden.");
             }
+          } else if (id(rtc_legacy_correction_pending)) {
+            // Einmalige Migration: Die vorherige Firmware behandelte lokale Buildzeit
+            // fälschlich als UTC und stellte die RTC dadurch eine Stunde vor.
+            const int64_t corrected_epoch = (int64_t)rtc_now.timestamp - 3600LL;
+            struct timeval tv;
+            tv.tv_sec = (time_t)corrected_epoch;
+            tv.tv_usec = 0;
+            if (settimeofday(&tv, nullptr) == 0) {
+              id(rtc_needs_write) = true;
+              ESP_LOGW("rtc", "Korrigiere alte RTC-Initialisierung einmalig um -1 Stunde.");
+            } else {
+              ESP_LOGE("rtc", "Einmalige RTC-Korrektur fehlgeschlagen.");
+            }
           } else {
             ESP_LOGI("rtc", "Vorhandene RTC-Zeit ist gueltig; keine Neueinstellung.");
           }
@@ -95,7 +108,8 @@ esphome:
                 id: rtc_time
             - lambda: |-
                 id(rtc_needs_write) = false;
-                ESP_LOGI("rtc", "Build-Zeit wurde in den DS3231 geschrieben.");
+                id(rtc_legacy_correction_pending) = false;
+                ESP_LOGI("rtc", "Korrigierte Systemzeit wurde in den DS3231 geschrieben.");
       - delay: 250ms
       - lambda: |-
           auto now = id(rtc_time).now();
@@ -173,6 +187,11 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
+
+  - id: rtc_legacy_correction_pending
+    type: bool
+    restore_value: yes
+    initial_value: "true"
 
   - id: sleep_ms
     type: uint32_t
