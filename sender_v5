@@ -376,6 +376,17 @@ interval:
             }
           };
 
+          // UTC-Zeitstempel der aktuellen Messung (Unix-Epoch, 32 Bit).
+          // IDs 100/101 sind reserviert und werden vom Empfänger separat ausgewertet.
+          auto sample_time = id(rtc_time).now();
+          if (sample_time.is_valid()) {
+            const uint32_t epoch = sample_time.timestamp;
+            send_packet(100, (int16_t)((epoch >> 16) & 0xFFFF));
+            send_packet(101, (int16_t)(epoch & 0xFFFF));
+          } else {
+            ESP_LOGW("rtc", "Kein gültiger RTC-Zeitstempel; Messung wird ohne Zeitmarke gesendet.");
+          }
+
           // NUMERISCHE WERTE
 
           if (id(bms_cell_count).has_state())
