@@ -1,0 +1,732 @@
+# Code-Version: v5-rtc-ntp-on-new-build-r3
+
+substitutions:
+  device_name: jbd-test-bms-v5-auto
+  bms_mac: "A4:C1:37:53:FD:0F"
+  #bms_password: "224666"
+
+  # Der DS3231 löst den stündlichen Weckzeitpunkt aus.
+  # RTC-Zeitbasis: UTC; ESPHome stellt Europe/Berlin lokal dar.
+
+esphome:
+  name: ${device_name}
+  friendly_name: JBD Test BMS v5 Autoakku r3
+  comment: JBD BLE zu 433MHz mit DS3231 Stundenwecker und Deep Sleep
+  on_boot:
+    priority: 200
+    then:
+      - ds3231.read_time:
+          id: rtc_time
+      - lambda: |-
+          // Nur ein neu gebautes Firmware-Image löst eine NTP-Synchronisierung aus.
+          // Der Build-Zeitstempel bleibt über Deep-Sleep-Neustarts hinweg gleich.
+          const std::string build_id = std::string(__DATE__) + " " + __TIME__;
+          if (id(last_synced_build) != build_id) {
+            id(wifi_sync_required) = true;
+            ESP_LOGI("rtc", "Neue Firmware erkannt. Einmalige NTP-Synchronisierung wird gestartet.");
+          } else {
+            id(wifi_sync_required) = false;
+            ESP_LOGI("rtc", "Firmware bereits synchronisiert. RTC-Knopfzelle hält die Uhr; WLAN bleibt aus.");
+          }
+      - if:
+          condition:
+            lambda: return id(wifi_sync_required);
+          then:
+            - lambda: id(ntp_sync_done) = false;
+            - wifi.enable:
+            - wait_until:
+                condition:
+                  wifi.connected:
+                timeout: 45s
+            - if:
+                condition:
+                  wifi.connected:
+                then:
+                  - wait_until:
+                      condition:
+                        lambda: return id(ntp_sync_done);
+                      timeout: 30s
+            - if:
+                condition:
+                  lambda: return id(ntp_sync_done);
+                then:
+                  - lambda: |-
+                      // NTP-Epoch vor dem RTC-Lesen sichern: ds3231.read_time()
+                      // stellt danach die ESP-Systemuhr auf den RTC-Wert um.
+                      id(ntp_sync_epoch) = id(sntp_time).utcnow().timestamp;
+                      auto ntp = id(sntp_time).utcnow();
+                      ESP_LOGI("rtc", "NTP VOR RTC-Schreiben (UTC): %04d-%02d-%02d %02d:%02d:%02d, Epoch=%u",
+                               ntp.year, ntp.month, ntp.day_of_month, ntp.hour, ntp.minute, ntp.second,
+                               (unsigned) id(ntp_sync_epoch));
+                  - ds3231.write_time:
+                      id: rtc_time
+                  - delay: 500ms
+                  - ds3231.read_time:
+                      id: rtc_time
+                  - lambda: |-
+                      auto rtc = id(rtc_time).utcnow();
+                      const int32_t diff = (int32_t)(rtc.timestamp - id(ntp_sync_epoch));
+                      ESP_LOGI("rtc", "DS3231 RUECKLESEN (UTC): %04d-%02d-%02d %02d:%02d:%02d, Epoch=%u",
+                               rtc.year, rtc.month, rtc.day_of_month, rtc.hour, rtc.minute, rtc.second,
+                               (unsigned) rtc.timestamp);
+                      ESP_LOGI("rtc", "RTC minus NTP: %+d Sekunden", diff);
+                      if (std::abs(diff) <= 3) {
+                        ESP_LOGI("rtc", "RTC-Pruefung BESTANDEN: DS3231 stimmt mit NTP ueberein.");
+                      } else {
+                        ESP_LOGE("rtc", "RTC-Pruefung FEHLGESCHLAGEN: DS3231 weicht um %+d Sekunden von NTP ab.", diff);
+                      }
+                else:
+                  - logger.log:
+                      level: WARN
+                      tag: rtc
+                      format: "NTP-Synchronisierung bei diesem Firmware-Build fehlgeschlagen. Vorhandene RTC-Zeit bleibt erhalten."
+            - lambda: |-
+                // Nur ein Versuch pro Firmware-Build: kein wiederholtes WLAN-Aufwachen
+                // bei jedem stündlichen Messzyklus, falls beim Flashen kein WLAN da war.
+                id(last_synced_build) = std::string(__DATE__) + " " + __TIME__;
+            - wifi.disable:
+      - delay: 250ms
+      - lambda: |-
+          auto now = id(rtc_time).now();
+          if (!now.is_valid()) {
+            ESP_LOGE("rtc", "DS3231-Zeit ungueltig. NTP-Synchronisierung beim naechsten Firmwarestart erneut versuchen.");
+          } else {
+            ESP_LOGI("rtc", "RTC lokal: %04d-%02d-%02d %02d:%02d:%02d",
+                     now.year, now.month, now.day_of_month,
+                     now.hour, now.minute, now.second);
+          }
+
+esp32:
+  variant: esp32c6
+  framework:
+    type: esp-idf
+
+external_components:
+  - source: github://syssi/esphome-jbd-bms@main
+    refresh: 1d
+
+logger:
+  level: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  enable_on_boot: false
+  fast_connect: true
+  reboot_timeout: 0s
+
+
+# WLAN wird nur nach einem neuen Firmware-Build kurz fuer NTP aktiviert.
+# DS3231 ZS-042: SDA GPIO6, SCL GPIO7, INT/SQW GPIO5.
+i2c:
+  sda: GPIO6
+  scl: GPIO7
+  scan: false
+
+ds3231:
+  id: rtc_hub
+
+time:
+  - platform: ds3231
+    id: rtc_time
+    timezone: Europe/Berlin
+    update_interval: never
+
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Berlin
+    servers:
+      - de.pool.ntp.org
+      - europe.pool.ntp.org
+      - pool.ntp.org
+    on_time_sync:
+      then:
+        - lambda: |-
+            id(ntp_sync_done) = true;
+            id(ntp_sync_epoch) = id(sntp_time).utcnow().timestamp;
+            auto ntp = id(sntp_time).utcnow();
+            ESP_LOGI("rtc", "SNTP synchronisiert (UTC): %04d-%02d-%02d %02d:%02d:%02d, Epoch=%u",
+                     ntp.year, ntp.month, ntp.day_of_month, ntp.hour, ntp.minute, ntp.second,
+                     (unsigned) id(ntp_sync_epoch));
+
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+
+ble_client:
+  - id: jbd_ble
+    mac_address: ${bms_mac}
+    auto_connect: true
+
+jbd_bms_ble:
+  - id: jbd_bms
+    ble_client_id: jbd_ble
+    update_interval: 5s
+    password: "224666"
+    auto_retrieve_hardware_version: true
+
+remote_transmitter:
+  id: rf_tx
+  pin: GPIO3
+  carrier_duty_percent: 100%
+  non_blocking: true
+
+deep_sleep:
+  id: deep_sleep_control
+  # Zeitgesteuertes Aufwachen statt GPIO5-Interrupt: verhindert Pin-Doppelbelegung.
+  sleep_duration: 1h
+
+globals:
+  - id: tx_done
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: wifi_sync_required
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: ntp_sync_done
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: ntp_sync_epoch
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  - id: last_synced_build
+    type: std::string
+    restore_value: yes
+    storage: flash
+    initial_value: '""'
+
+  - id: sleep_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "1000"
+
+  # 12 stündliche Messsätze: 12 Zeitstempel + 12 x 20 skalierte Messwerte.
+  # Hex-kodierte Strings sind flash-restaurierbar; C++-Arrays sind es nicht.
+  - id: history_values_hex
+    type: std::string
+    restore_value: yes
+    storage: flash
+    initial_value: '""'
+
+  - id: history_epochs_hex
+    type: std::string
+    restore_value: yes
+    storage: flash
+    initial_value: '""'
+
+  - id: history_head
+    type: uint8_t
+    restore_value: yes
+    storage: flash
+    initial_value: '0'
+
+  - id: history_count
+    type: uint8_t
+    restore_value: yes
+    storage: flash
+    initial_value: '0'
+
+sensor:
+  - platform: jbd_bms_ble
+    jbd_bms_ble_id: jbd_bms
+
+    cell_count:
+      id: bms_cell_count
+      name: "Zellanzahl"
+
+    total_voltage:
+      id: bms_total_voltage
+      name: "Batteriespannung"
+
+    current:
+      id: bms_current
+      name: "Batteriestrom"
+
+    power:
+      id: bms_power
+      name: "Batterieleistung"
+
+    state_of_charge:
+      id: bms_soc
+      name: "Ladezustand"
+
+    nominal_capacity:
+      id: bms_nominal_capacity
+      name: "Nennkapazität"
+
+    capacity_remaining:
+      id: bms_remaining_capacity
+      name: "Restkapazität"
+
+    charging_cycles:
+      id: bms_cycles
+      name: "Ladezyklen"
+
+    average_cell_voltage:
+      id: bms_average_cell
+      name: "Mittlere Zellspannung"
+
+    min_cell_voltage:
+      id: bms_min_cell
+      name: "Niedrigste Zellspannung"
+
+    max_cell_voltage:
+      id: bms_max_cell
+      name: "Höchste Zellspannung"
+
+    delta_cell_voltage:
+      id: bms_delta_cell
+      name: "Zellspannungsdifferenz"
+
+    min_voltage_cell:
+      id: bms_min_cell_number
+      name: "Zelle mit niedrigster Spannung"
+
+    max_voltage_cell:
+      id: bms_max_cell_number
+      name: "Zelle mit höchster Spannung"
+
+    temperature_1:
+      id: bms_temp1
+      name: "BMS Temperatur 1"
+
+    temperature_2:
+      id: bms_temp2
+      name: "BMS Temperatur 2"
+
+    cell_voltage_1:
+      id: bms_cell1
+      name: "Zellspannung 1"
+
+    cell_voltage_2:
+      id: bms_cell2
+      name: "Zellspannung 2"
+
+    cell_voltage_3:
+      id: bms_cell3
+      name: "Zellspannung 3"
+
+    cell_voltage_4:
+      id: bms_cell4
+      name: "Zellspannung 4"
+
+binary_sensor:
+  - platform: jbd_bms_ble
+    jbd_bms_ble_id: jbd_bms
+
+    online_status:
+      id: bms_online
+      name: "BMS erreichbar"
+
+    charging:
+      id: bms_charging
+      name: "BMS lädt"
+
+    discharging:
+      id: bms_discharging
+      name: "BMS entlädt"
+
+    balancing:
+      id: bms_balancing
+      name: "Zellbalancierung aktiv"
+
+    cell_overvoltage_protection:
+      id: bms_cell_ovp
+      name: "Zell Überspannungsschutz"
+
+    cell_undervoltage_protection:
+      id: bms_cell_uvp
+      name: "Zell Unterspannungsschutz"
+
+    pack_overvoltage_protection:
+      id: bms_pack_ovp
+      name: "Batterie Überspannungsschutz"
+
+    pack_undervoltage_protection:
+      id: bms_pack_uvp
+      name: "Batterie Unterspannungsschutz"
+
+    charge_overtemperature_protection:
+      id: bms_charge_otp
+      name: "Lade Übertemperaturschutz"
+
+    discharge_overtemperature_protection:
+      id: bms_discharge_otp
+      name: "Entlade Übertemperaturschutz"
+
+text_sensor:
+  - platform: jbd_bms_ble
+    jbd_bms_ble_id: jbd_bms
+
+    device_model:
+      id: bms_model
+      name: "BMS Modell"
+
+    errors:
+      id: bms_errors
+      name: "BMS Fehler"
+
+    operation_status:
+      id: bms_operation_status
+      name: "BMS Betriebsstatus"
+
+    balancing_cells:
+      id: bms_balancing_cells
+      name: "Balancierende Zellen"
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(tx_done))
+            return;
+
+          const uint32_t elapsed = millis();
+
+          // Mindestens 30 Sekunden für BLE-Auslesen.
+          // Nach spätestens 40 Sekunden ohne BMS wird geschlafen.
+          if (elapsed < 30000)
+            return;
+
+          if (!id(bms_online).has_state() ||
+              !id(bms_online).state) {
+            if (elapsed < 40000)
+              return;
+
+            id(sleep_ms) = 1000;
+            id(tx_done) = true;
+            ESP_LOGW("rf_tx", "BMS nicht erreichbar. Gehe schlafen.");
+            return;
+          }
+
+          ESP_LOGI("rf_tx", "BMS-Daten werden uebertragen");
+
+          // Telegramm:
+          // A5 | Sensor-ID | Wert High | Wert Low | CRC-8
+
+          auto send_packet = [&](uint8_t sid, int16_t value) {
+            uint16_t raw = (uint16_t)value;
+
+            uint8_t packet[5] = {
+              0xA5,
+              sid,
+              (uint8_t)(raw >> 8),
+              (uint8_t)(raw & 0xFF),
+              0
+            };
+
+            // CRC-8 mit Polynom 0x07
+            uint8_t crc = 0;
+            for (uint8_t i = 0; i < 4; i++) {
+              crc ^= packet[i];
+
+              for (uint8_t bit = 0; bit < 8; bit++) {
+                if (crc & 0x80)
+                  crc = (uint8_t)((crc << 1) ^ 0x07);
+                else
+                  crc = (uint8_t)(crc << 1);
+              }
+            }
+
+            packet[4] = crc;
+
+            auto call = id(rf_tx).transmit();
+            auto *data = call.get_data();
+
+            data->item(4000, 4000);
+
+            for (uint8_t byte : packet) {
+              for (int8_t bit = 7; bit >= 0; bit--) {
+                if (byte & (1U << bit))
+                  data->item(800, 400);
+                else
+                  data->item(400, 800);
+              }
+            }
+
+            data->item(400, 10000);
+
+            call.set_send_times(3);
+            call.set_send_wait(50);
+            call.perform();
+
+            // RMT-Übertragung im Hintergrund laufen lassen.
+            // Pause verhindert, dass das nächste Telegramm
+            // die vorherige Übertragung überholt.
+            App.feed_wdt();
+            delay(350);
+            App.feed_wdt();
+          };
+
+          auto send_number = [&](uint8_t sid, float value, float scale) {
+            if (!std::isfinite(value))
+              return;
+
+            float scaled = value * scale;
+
+            if (scaled < -32768.0f || scaled > 32767.0f)
+              return;
+
+            send_packet(sid, (int16_t)lroundf(scaled));
+          };
+
+          auto send_binary = [&](uint8_t sid, bool value) {
+            send_packet(sid, value ? 1 : 0);
+          };
+
+          auto send_text = [&](uint8_t sid, std::string value) {
+            if (value.length() > 48)
+              value.resize(48);
+
+            for (uint8_t i = 0; i <= value.length(); i++) {
+              uint8_t character =
+                (i == value.length()) ? 0 : (uint8_t)value[i];
+
+              uint16_t packed =
+                ((uint16_t)i << 8) | character;
+
+              send_packet(sid, (int16_t)packed);
+            }
+          };
+
+          // NUMERISCHE WERTE
+
+          if (id(bms_cell_count).has_state())
+            send_number(1, id(bms_cell_count).state, 1);
+
+          // UTC-Zeitstempel der aktuellen Messung (Unix-Epoch, 32 Bit).
+          // IDs 100/101 sind reserviert und werden vom Empfänger separat ausgewertet.
+          auto sample_time = id(rtc_time).now();
+          if (sample_time.is_valid()) {
+            ESP_LOGI("rtc", "Messzeitpunkt lokal: %04d-%02d-%02d %02d:%02d:%02d",
+                     sample_time.year, sample_time.month, sample_time.day_of_month,
+                     sample_time.hour, sample_time.minute, sample_time.second);
+            const uint32_t epoch = sample_time.timestamp;
+            send_packet(100, (int16_t)((epoch >> 16) & 0xFFFF));
+            send_packet(101, (int16_t)(epoch & 0xFFFF));
+          } else {
+            ESP_LOGW("rtc", "Kein gültiger RTC-Zeitstempel; Messung wird ohne Zeitmarke gesendet.");
+          }
+
+          // Aktuellen Messsatz dauerhaft im 12er-Ringpuffer sichern.
+          if (sample_time.is_valid()) {
+            const uint8_t slot = id(history_head);
+            const uint16_t base = slot * 20;
+            auto store_hex = [](std::string &buffer, size_t offset, uint32_t value, uint8_t digits) {
+              static const char hex[] = "0123456789ABCDEF";
+              if (buffer.size() < offset + digits)
+                buffer.resize(offset + digits, '0');
+              for (uint8_t i = 0; i < digits; i++)
+                buffer[offset + digits - 1 - i] = hex[(value >> (i * 4)) & 0x0F];
+            };
+            store_hex(id(history_epochs_hex), slot * 8, sample_time.timestamp, 8);
+
+            auto history_raw = [&](float value, float scale, bool valid) -> int16_t {
+              if (!valid || !std::isfinite(value))
+                return (int16_t)-32768;
+              const float scaled = value * scale;
+              if (scaled < -32767.0f || scaled > 32767.0f)
+                return (int16_t)-32768;
+              return (int16_t)lroundf(scaled);
+            };
+
+            store_hex(id(history_values_hex), (base + 0) * 4, (uint16_t)(history_raw(id(bms_cell_count).state, 1, id(bms_cell_count).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 1) * 4, (uint16_t)(history_raw(id(bms_total_voltage).state, 100, id(bms_total_voltage).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 2) * 4, (uint16_t)(history_raw(id(bms_current).state, 100, id(bms_current).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 3) * 4, (uint16_t)(history_raw(id(bms_power).state, 10, id(bms_power).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 4) * 4, (uint16_t)(history_raw(id(bms_soc).state, 10, id(bms_soc).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 5) * 4, (uint16_t)(history_raw(id(bms_nominal_capacity).state, 10, id(bms_nominal_capacity).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 6) * 4, (uint16_t)(history_raw(id(bms_remaining_capacity).state, 10, id(bms_remaining_capacity).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 7) * 4, (uint16_t)(history_raw(id(bms_cycles).state, 1, id(bms_cycles).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 8) * 4, (uint16_t)(history_raw(id(bms_average_cell).state, 1000, id(bms_average_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 9) * 4, (uint16_t)(history_raw(id(bms_min_cell).state, 1000, id(bms_min_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 10) * 4, (uint16_t)(history_raw(id(bms_max_cell).state, 1000, id(bms_max_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 11) * 4, (uint16_t)(history_raw(id(bms_delta_cell).state, 1000, id(bms_delta_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 12) * 4, (uint16_t)(history_raw(id(bms_min_cell_number).state, 1, id(bms_min_cell_number).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 13) * 4, (uint16_t)(history_raw(id(bms_max_cell_number).state, 1, id(bms_max_cell_number).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 14) * 4, (uint16_t)(history_raw(id(bms_temp1).state, 10, id(bms_temp1).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 15) * 4, (uint16_t)(history_raw(id(bms_temp2).state, 10, id(bms_temp2).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 16) * 4, (uint16_t)(history_raw(id(bms_cell1).state, 1000, id(bms_cell1).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 17) * 4, (uint16_t)(history_raw(id(bms_cell2).state, 1000, id(bms_cell2).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 18) * 4, (uint16_t)(history_raw(id(bms_cell3).state, 1000, id(bms_cell3).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 19) * 4, (uint16_t)(history_raw(id(bms_cell4).state, 1000, id(bms_cell4).has_state())), 4);
+
+            id(history_head) = (slot + 1) % 12;
+            if (id(history_count) < 12)
+              id(history_count)++;
+            ESP_LOGI("HISTORY", "Messsatz gespeichert: Slot %u, %u/12 vorhanden",
+                     slot, id(history_count));
+          }
+
+          if (id(bms_total_voltage).has_state())
+            send_number(2, id(bms_total_voltage).state, 100);
+
+          if (id(bms_current).has_state())
+            send_number(3, id(bms_current).state, 100);
+
+          if (id(bms_power).has_state())
+            send_number(4, id(bms_power).state, 10);
+
+          if (id(bms_soc).has_state())
+            send_number(5, id(bms_soc).state, 10);
+
+          if (id(bms_nominal_capacity).has_state())
+            send_number(6, id(bms_nominal_capacity).state, 10);
+
+          if (id(bms_remaining_capacity).has_state())
+            send_number(7, id(bms_remaining_capacity).state, 10);
+
+          if (id(bms_cycles).has_state())
+            send_number(8, id(bms_cycles).state, 1);
+
+          if (id(bms_average_cell).has_state())
+            send_number(9, id(bms_average_cell).state, 1000);
+
+          if (id(bms_min_cell).has_state())
+            send_number(10, id(bms_min_cell).state, 1000);
+
+          if (id(bms_max_cell).has_state())
+            send_number(11, id(bms_max_cell).state, 1000);
+
+          if (id(bms_delta_cell).has_state())
+            send_number(12, id(bms_delta_cell).state, 1000);
+
+          if (id(bms_min_cell_number).has_state())
+            send_number(13, id(bms_min_cell_number).state, 1);
+
+          if (id(bms_max_cell_number).has_state())
+            send_number(14, id(bms_max_cell_number).state, 1);
+
+          if (id(bms_temp1).has_state())
+            send_number(15, id(bms_temp1).state, 10);
+
+          if (id(bms_temp2).has_state())
+            send_number(16, id(bms_temp2).state, 10);
+
+          if (id(bms_cell1).has_state())
+            send_number(17, id(bms_cell1).state, 1000);
+
+          if (id(bms_cell2).has_state())
+            send_number(18, id(bms_cell2).state, 1000);
+
+          if (id(bms_cell3).has_state())
+            send_number(19, id(bms_cell3).state, 1000);
+
+          if (id(bms_cell4).has_state())
+            send_number(20, id(bms_cell4).state, 1000);
+
+          // STATUSWERTE
+
+          send_binary(32, id(bms_online).state);
+
+          if (id(bms_charging).has_state())
+            send_binary(33, id(bms_charging).state);
+
+          if (id(bms_discharging).has_state())
+            send_binary(34, id(bms_discharging).state);
+
+          if (id(bms_balancing).has_state())
+            send_binary(35, id(bms_balancing).state);
+
+          if (id(bms_cell_ovp).has_state())
+            send_binary(36, id(bms_cell_ovp).state);
+
+          if (id(bms_cell_uvp).has_state())
+            send_binary(37, id(bms_cell_uvp).state);
+
+          if (id(bms_pack_ovp).has_state())
+            send_binary(38, id(bms_pack_ovp).state);
+
+          if (id(bms_pack_uvp).has_state())
+            send_binary(39, id(bms_pack_uvp).state);
+
+          if (id(bms_charge_otp).has_state())
+            send_binary(40, id(bms_charge_otp).state);
+
+          if (id(bms_discharge_otp).has_state())
+            send_binary(41, id(bms_discharge_otp).state);
+
+          // TEXTWERTE
+
+          if (id(bms_model).has_state())
+            send_text(64, id(bms_model).state);
+
+          if (id(bms_errors).has_state())
+            send_text(65, id(bms_errors).state);
+
+          if (id(bms_operation_status).has_state())
+            send_text(66, id(bms_operation_status).state);
+
+          if (id(bms_balancing_cells).has_state())
+            send_text(67, id(bms_balancing_cells).state);
+
+          // Einmal täglich um 03:00 Ortszeit die letzten bis zu 12
+          // gespeicherten Stundenwerte senden. Europe/Berlin berücksichtigt CET/CEST.
+          if (sample_time.is_valid() &&
+              sample_time.hour == 3 && sample_time.minute == 0 &&
+              id(history_count) > 0) {
+            ESP_LOGI("HISTORY", "Starte Übertragung von %u historischen Messsätzen",
+                     id(history_count));
+            const uint8_t oldest =
+                (id(history_head) + 12 - id(history_count)) % 12;
+
+            for (uint8_t record = 0; record < id(history_count); record++) {
+              const uint8_t slot = (oldest + record) % 12;
+              const uint16_t base = slot * 20;
+              auto read_hex = [](const std::string &buffer, size_t offset, uint8_t digits) -> uint32_t {
+                uint32_t value = 0;
+                for (uint8_t i = 0; i < digits; i++) {
+                  value <<= 4;
+                  if (offset + i >= buffer.size())
+                    continue;
+                  const char ch = buffer[offset + i];
+                  if (ch >= '0' && ch <= '9') value |= ch - '0';
+                  else if (ch >= 'A' && ch <= 'F') value |= ch - 'A' + 10;
+                  else if (ch >= 'a' && ch <= 'f') value |= ch - 'a' + 10;
+                }
+                return value;
+              };
+              const uint32_t epoch = read_hex(id(history_epochs_hex), slot * 8, 8);
+
+              send_packet(110, record);
+              send_packet(111, (int16_t)((epoch >> 16) & 0xFFFF));
+              send_packet(112, (int16_t)(epoch & 0xFFFF));
+
+              for (uint8_t value_index = 0; value_index < 20; value_index++) {
+                send_packet(113 + value_index,
+                            (int16_t)read_hex(id(history_values_hex), (base + value_index) * 4, 4));
+              }
+
+              ESP_LOGI("HISTORY", "Historischer Datensatz %u/%u gesendet",
+                       record + 1, id(history_count));
+
+              // Dem Empfänger Zeit für den InfluxDB-Write geben, bevor
+              // der nächste Datensatz seinen RAM-Puffer belegt.
+              App.feed_wdt();
+              delay(9000);
+              App.feed_wdt();
+            }
+          }
+
+          // Restzeit bis zum nächsten Aufwachzyklus berechnen.
+          id(sleep_ms) = 1000;
+          id(tx_done) = true;
+
+          ESP_LOGI("rf_tx",
+                   "Uebertragung abgeschlossen. Naechster Messzyklus nach einer Stunde.");
+
+      - if:
+          condition:
+            lambda: return id(tx_done);
+          then:
+            - deep_sleep.enter:
+                id: deep_sleep_control
