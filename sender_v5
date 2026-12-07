@@ -376,6 +376,11 @@ interval:
             }
           };
 
+          // NUMERISCHE WERTE
+
+          if (id(bms_cell_count).has_state())
+            send_number(1, id(bms_cell_count).state, 1);
+
           // UTC-Zeitstempel der aktuellen Messung (Unix-Epoch, 32 Bit).
           // IDs 100/101 sind reserviert und werden vom Empfänger separat ausgewertet.
           auto sample_time = id(rtc_time).now();
@@ -386,11 +391,6 @@ interval:
           } else {
             ESP_LOGW("rtc", "Kein gültiger RTC-Zeitstempel; Messung wird ohne Zeitmarke gesendet.");
           }
-
-          // NUMERISCHE WERTE
-
-          if (id(bms_cell_count).has_state())
-            send_number(1, id(bms_cell_count).state, 1);
 
           if (id(bms_total_voltage).has_state())
             send_number(2, id(bms_total_voltage).state, 100);
