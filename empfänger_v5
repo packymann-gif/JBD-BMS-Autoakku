@@ -34,6 +34,10 @@ wifi:
 
 captive_portal:
 
+# InfluxDB v2: direkter Schreibzugriff ins lokale HA-InfluxDB-Addon.
+http_request:
+  timeout: 8s
+
 # ============================================================
 # EXTERNE KOMPONENTE
 # ============================================================
@@ -345,6 +349,12 @@ remote_receiver:
             case 20:
               id(jbd_cell_voltage_4).publish_state(raw_unsigned / 1000.0f);
               break;
+          }
+
+          // Nach dem letzten numerischen Messwert ist der Snapshot komplett.
+          // Der Zeitstempel wurde unmittelbar davor vom Sender übertragen.
+          if (b1 == 20 && id(jbd_timestamp_valid)) {
+            id(jbd_influx_write).execute();
           }
 
           // --------------------------------------------------
@@ -1272,6 +1282,80 @@ button:
 # ============================================================
 
 script:
+
+  # ----------------------------------------------------------
+  # JBD-BMS: vollständigen Messsatz mit Sender-RTC-Zeit an InfluxDB senden
+  # ----------------------------------------------------------
+  - id: jbd_influx_write
+    mode: single
+    then:
+      - http_request.post:
+          url: "http://192.168.1.33:8086/api/v2/write?org=homeassistant&bucket=jbd_bms_300a&precision=s"
+          request_headers:
+            Authorization: !secret influxdb_authorization
+            Content-Type: "text/plain; charset=utf-8"
+          body: !lambda |-
+            std::string line = "jbd_bms,source=autoakku";
+            bool first = true;
+            auto add = [&](const char *key, float value, bool valid) {
+              if (!valid || !std::isfinite(value))
+                return;
+              if (!first)
+                line += ",";
+              line += key;
+              line += "=";
+              line += std::to_string(value);
+              first = false;
+            };
+
+            add("cell_count", id(jbd_cell_count).state, id(jbd_cell_count).has_state());
+            add("total_voltage", id(jbd_total_voltage).state, id(jbd_total_voltage).has_state());
+            add("current", id(jbd_current).state, id(jbd_current).has_state());
+            add("power", id(jbd_power).state, id(jbd_power).has_state());
+            add("soc", id(jbd_soc).state, id(jbd_soc).has_state());
+            add("nominal_capacity", id(jbd_nominal_capacity).state, id(jbd_nominal_capacity).has_state());
+            add("remaining_capacity", id(jbd_remaining_capacity).state, id(jbd_remaining_capacity).has_state());
+            add("cycles", id(jbd_cycles).state, id(jbd_cycles).has_state());
+            add("average_cell", id(jbd_avg_cell).state, id(jbd_avg_cell).has_state());
+            add("min_cell", id(jbd_min_cell).state, id(jbd_min_cell).has_state());
+            add("max_cell", id(jbd_max_cell).state, id(jbd_max_cell).has_state());
+            add("delta_cell", id(jbd_delta_cell).state, id(jbd_delta_cell).has_state());
+            add("min_cell_number", id(jbd_min_cell_number).state, id(jbd_min_cell_number).has_state());
+            add("max_cell_number", id(jbd_max_cell_number).state, id(jbd_max_cell_number).has_state());
+            add("temp1", id(jbd_temp1).state, id(jbd_temp1).has_state());
+            add("temp2", id(jbd_temp2).state, id(jbd_temp2).has_state());
+            add("cell_voltage_1", id(jbd_cell_voltage_1).state, id(jbd_cell_voltage_1).has_state());
+            add("cell_voltage_2", id(jbd_cell_voltage_2).state, id(jbd_cell_voltage_2).has_state());
+            add("cell_voltage_3", id(jbd_cell_voltage_3).state, id(jbd_cell_voltage_3).has_state());
+            add("cell_voltage_4", id(jbd_cell_voltage_4).state, id(jbd_cell_voltage_4).has_state());
+
+            if (first) {
+              ESP_LOGW("JBD_INFLUX", "Keine numerischen BMS-Werte zum Schreiben vorhanden.");
+              return std::string("");
+            }
+
+            line += " ";
+            line += std::to_string(id(jbd_sample_epoch));
+            ESP_LOGI("JBD_INFLUX", "Schreibe BMS-Messsatz mit Epoch %u",
+                     id(jbd_sample_epoch));
+            return line;
+          on_response:
+            then:
+              - lambda: |-
+                  if (response->status_code >= 200 && response->status_code < 300) {
+                    ESP_LOGI("JBD_INFLUX", "InfluxDB Write OK: HTTP %d",
+                             response->status_code);
+                  } else {
+                    ESP_LOGE("JBD_INFLUX", "InfluxDB Write fehlgeschlagen: HTTP %d",
+                             response->status_code);
+                  }
+          on_error:
+            then:
+              - logger.log:
+                  level: ERROR
+                  tag: JBD_INFLUX
+                  format: "InfluxDB nicht erreichbar; dieser Messsatz wurde nicht gespeichert."
+
 
   # ----------------------------------------------------------
   # CC1101 ALLGEMEINER SUCHLAUF
