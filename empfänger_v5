@@ -190,6 +190,27 @@ remote_receiver:
                      b1, received_crc, crc);
             return;
           }
+
+          // RTC-Zeitstempel: zwei 16-Bit-Wörter, jeweils CRC-geprüft
+          // und durch die vorhandene Wiederholungslogik entprellt.
+          const uint16_t timestamp_word =
+              (static_cast<uint16_t>(b2) << 8) | b3;
+
+          if (b1 == 100) {
+            id(jbd_epoch_hi) = timestamp_word;
+            return;
+          }
+
+          if (b1 == 101) {
+            id(jbd_sample_epoch) =
+                (static_cast<uint32_t>(id(jbd_epoch_hi)) << 16) |
+                timestamp_word;
+            id(jbd_timestamp_valid) = id(jbd_sample_epoch) >= 1700000000UL;
+            id(jbd_sample_epoch_sensor).publish_state(id(jbd_sample_epoch));
+            ESP_LOGI("JBD_RTC", "Messzeitstempel empfangen: %u",
+                     id(jbd_sample_epoch));
+            return;
+          }
           // Meldungen zählen: jede der 34 IDs nur einmal
           if (b1 == 1) {
             id(jbd_message_count) = 0;
@@ -520,6 +541,22 @@ globals:
     restore_value: no
     initial_value: '0'
 
+  # RTC-Zeitstempel der zuletzt empfangenen Messung
+  - id: jbd_epoch_hi
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: jbd_sample_epoch
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: jbd_timestamp_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
   # Textpuffer
   - id: jbd_model_buffer
     type: std::string
@@ -546,6 +583,13 @@ globals:
 # ============================================================
 
 sensor:
+  - platform: template
+    name: "JBD Messzeitstempel (Unix)"
+    id: jbd_sample_epoch_sensor
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: never
+
   - platform: template
     name: "JBD Alter letzter Funkempfang"
     id: jbd_rx_age
