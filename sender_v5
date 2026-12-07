@@ -588,6 +588,12 @@ interval:
 
               ESP_LOGI("HISTORY", "Historischer Datensatz %u/%u gesendet",
                        record + 1, id(history_count));
+
+              // Dem Empfänger Zeit für den InfluxDB-Write geben, bevor
+              // der nächste Datensatz seinen RAM-Puffer belegt.
+              App.feed_wdt();
+              delay(9000);
+              App.feed_wdt();
             }
           }
 
