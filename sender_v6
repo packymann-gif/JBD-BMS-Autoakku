@@ -1,7 +1,7 @@
-# Code-Version: v5-rtc-ntp-on-new-build-r0
+# Code-Version: v6-rtc-ntp-on-new-build-r0
 
 substitutions:
-  device_name: jbd-test-bms-v5-auto
+  device_name: jbd-bms-v6-auto
   bms_mac: "A4:C1:37:53:FD:0F"
   #bms_password: ""
 
@@ -10,7 +10,7 @@ substitutions:
 
 esphome:
   name: ${device_name}
-  friendly_name: JBD Test BMS v5 Autoakku r3
+  friendly_name: JBD BMS v6 Autoakku r0
   comment: JBD BLE zu 433MHz mit DS3231 Stundenwecker und Deep Sleep
   on_boot:
     priority: 200
