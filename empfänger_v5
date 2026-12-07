@@ -201,6 +201,7 @@ remote_receiver:
               (static_cast<uint16_t>(b2) << 8) | b3;
 
           if (b1 == 100) {
+            id(jbd_timestamp_valid) = false;
             id(jbd_epoch_hi) = timestamp_word;
             return;
           }
