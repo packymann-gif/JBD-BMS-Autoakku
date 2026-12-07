@@ -1,4 +1,4 @@
-# Code-Version: v5-receiver-raw-protocol-fix-r2
+# Code-Version: v5-receiver-timestamp-order-fix-r3
 esphome:
   name: c6-allinone
   friendly_name: C6 All-in-One v5 BMS + Funk
@@ -219,12 +219,10 @@ remote_receiver:
             return;
           }
 
-          // Ein neuer Messsatz beginnt mit ID 1. Alte Zeitmarken verwerfen.
-          if (b1 == 1) {
-            id(jbd_timestamp_valid) = false;
-            id(jbd_epoch_hi_valid) = false;
-          }
-
+          // Der Sender sendet ID 100/101 VOR ID 1.
+          // Deshalb darf ID 1 den gerade empfangenen Zeitstempel nicht loeschen.
+          // ID 100 setzt eine neue Zeitmarke zurueck; ID 20 verbraucht sie.
+          
           // RTC-Zeitstempel: zwei 16-Bit-Wörter, jeweils CRC-geprüft
           // und durch die vorhandene Wiederholungslogik entprellt.
           const uint16_t timestamp_word =
@@ -443,6 +441,9 @@ remote_receiver:
           // Der Zeitstempel wurde unmittelbar davor vom Sender übertragen.
           if (b1 == 20 && id(jbd_timestamp_valid)) {
             id(jbd_influx_write).execute();
+            // Zeitmarke nach dem vollstaendigen Messsatz verbrauchen.
+            id(jbd_timestamp_valid) = false;
+            id(jbd_epoch_hi_valid) = false;
           }
 
           // --------------------------------------------------
