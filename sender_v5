@@ -1,4 +1,4 @@
-# Code-Version: v5-rtc-ntp-on-new-build (Basis-Commit b51fbf1ecd73a7955e218852900b80ba6ab0c37a)
+# Code-Version: v5-rtc-ntp-on-new-build-r2
 
 substitutions:
   device_name: jbd-test-bms-v5-auto
@@ -32,16 +32,20 @@ esphome:
           condition:
             lambda: return id(wifi_sync_required);
           then:
+            - lambda: id(ntp_sync_done) = false;
             - wifi.enable:
             - wait_until:
                 condition:
                   wifi.connected:
                 timeout: 45s
-            - lambda: id(ntp_sync_done) = false;
-            - wait_until:
+            - if:
                 condition:
-                  lambda: return id(ntp_sync_done);
-                timeout: 45s
+                  wifi.connected:
+                then:
+                  - wait_until:
+                      condition:
+                        lambda: return id(ntp_sync_done);
+                      timeout: 30s
             - if:
                 condition:
                   lambda: return id(ntp_sync_done);
@@ -49,13 +53,16 @@ esphome:
                   - ds3231.write_time:
                       id: rtc_time
                   - lambda: |-
-                      id(last_synced_build) = std::string(__DATE__) + " " + __TIME__;
                       ESP_LOGI("rtc", "NTP-Zeit erfolgreich in DS3231 gespeichert.");
                 else:
                   - logger.log:
                       level: WARN
                       tag: rtc
-                      format: "Keine NTP-Zeit erhalten. Vorhandene RTC-Zeit bleibt erhalten; Synchronisierung wird beim nächsten Start erneut versucht."
+                      format: "NTP-Synchronisierung bei diesem Firmware-Build fehlgeschlagen. Vorhandene RTC-Zeit bleibt erhalten."
+            - lambda: |-
+                // Nur ein Versuch pro Firmware-Build: kein wiederholtes WLAN-Aufwachen
+                // bei jedem stündlichen Messzyklus, falls beim Flashen kein WLAN da war.
+                id(last_synced_build) = std::string(__DATE__) + " " + __TIME__;
             - wifi.disable:
       - delay: 250ms
       - lambda: |-
