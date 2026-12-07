@@ -452,6 +452,9 @@ interval:
           // IDs 100/101 sind reserviert und werden vom Empfänger separat ausgewertet.
           auto sample_time = id(rtc_time).now();
           if (sample_time.is_valid()) {
+            ESP_LOGI("rtc", "Messzeitpunkt lokal: %04d-%02d-%02d %02d:%02d:%02d",
+                     sample_time.year, sample_time.month, sample_time.day_of_month,
+                     sample_time.hour, sample_time.minute, sample_time.second);
             const uint32_t epoch = sample_time.timestamp;
             send_packet(100, (int16_t)((epoch >> 16) & 0xFFFF));
             send_packet(101, (int16_t)(epoch & 0xFFFF));
@@ -664,7 +667,7 @@ interval:
           id(tx_done) = true;
 
           ESP_LOGI("rf_tx",
-                   "Uebertragung abgeschlossen. Warte auf DS3231-Stundenalarm.");
+                   "Uebertragung abgeschlossen. Naechster Messzyklus nach einer Stunde.");
 
       - if:
           condition:
