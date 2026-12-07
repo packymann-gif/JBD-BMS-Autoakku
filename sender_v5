@@ -12,7 +12,7 @@ esphome:
   friendly_name: JBD Test BMS v5 Autoakku
   comment: JBD BLE zu 433MHz mit DS3231 Stundenwecker und Deep Sleep
   on_boot:
-    priority: 800
+    priority: 600
     then:
       - ds3231.read_time:
           id: rtc_time
