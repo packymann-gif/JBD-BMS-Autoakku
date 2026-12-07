@@ -1400,7 +1400,9 @@ script:
             auto add = [&](const char *key, int16_t raw, float scale) {
               if (raw == (int16_t)-32768)
                 return;
-              if (!first)
+              if (first)
+                line += " ";
+              else
                 line += ",";
               line += key;
               line += "=";
@@ -1470,7 +1472,9 @@ script:
             auto add = [&](const char *key, float value, bool valid) {
               if (!valid || !std::isfinite(value))
                 return;
-              if (!first)
+              if (first)
+                line += " ";
+              else
                 line += ",";
               line += key;
               line += "=";
