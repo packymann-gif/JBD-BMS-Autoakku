@@ -264,7 +264,7 @@ remote_receiver:
               if (id(jbd_history_mask) == 0x000FFFFFUL) {
                 char payload[256];
                 snprintf(payload, sizeof(payload),
-                         "{\\"epoch\\":%lu,\\"raw\\":[",
+                         "{\"epoch\":%lu,\"raw\":[",
                          static_cast<unsigned long>(id(jbd_history_epoch)));
                 for (uint8_t i = 0; i < 20; i++) {
                   char item[16];
