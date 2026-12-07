@@ -10,7 +10,28 @@ substitutions:
 esphome:
   name: ${device_name}
   friendly_name: JBD Test BMS v5 Autoakku
-  comment: JBD BLE zu 433MHz mit Deep Sleep
+  comment: JBD BLE zu 433MHz mit DS3231 Stundenwecker und Deep Sleep
+  on_boot:
+    priority: 800
+    then:
+      - ds3231.read_time:
+          id: rtc_time
+      - delay: 250ms
+      - ds3231.set_alarm_1:
+          id: rtc_hub
+          mode: hourly
+          minute: 0
+          second: 0
+          enabled: true
+      - lambda: |-
+          auto now = id(rtc_time).now();
+          if (!now.is_valid()) {
+            ESP_LOGE("rtc", "DS3231-Zeit ungültig. RTC muss einmalig korrekt gestellt werden.");
+          } else {
+            ESP_LOGI("rtc", "RTC lokal: %04d-%02d-%02d %02d:%02d:%02d",
+                     now.year, now.month, now.day_of_month,
+                     now.hour, now.minute, now.second);
+          }
 
 esp32:
   variant: esp32c6
