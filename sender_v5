@@ -155,17 +155,18 @@ globals:
     initial_value: "1000"
 
   # 12 stündliche Messsätze: 12 Zeitstempel + 12 x 20 skalierte Messwerte.
-  - id: history_values
-    type: int16_t[240]
+  # Hex-kodierte Strings sind flash-restaurierbar; C++-Arrays sind es nicht.
+  - id: history_values_hex
+    type: std::string
     restore_value: yes
     storage: flash
-    initial_value: '{}'
+    initial_value: '""'
 
-  - id: history_epochs
-    type: uint32_t[12]
+  - id: history_epochs_hex
+    type: std::string
     restore_value: yes
     storage: flash
-    initial_value: '{}'
+    initial_value: '""'
 
   - id: history_head
     type: uint8_t
@@ -462,7 +463,14 @@ interval:
           if (sample_time.is_valid()) {
             const uint8_t slot = id(history_head);
             const uint16_t base = slot * 20;
-            id(history_epochs)[slot] = sample_time.timestamp;
+            auto store_hex = [](std::string &buffer, size_t offset, uint32_t value, uint8_t digits) {
+              static const char hex[] = "0123456789ABCDEF";
+              if (buffer.size() < offset + digits)
+                buffer.resize(offset + digits, '0');
+              for (uint8_t i = 0; i < digits; i++)
+                buffer[offset + digits - 1 - i] = hex[(value >> (i * 4)) & 0x0F];
+            };
+            store_hex(id(history_epochs_hex), slot * 8, sample_time.timestamp, 8);
 
             auto history_raw = [&](float value, float scale, bool valid) -> int16_t {
               if (!valid || !std::isfinite(value))
@@ -473,26 +481,26 @@ interval:
               return (int16_t)lroundf(scaled);
             };
 
-            id(history_values)[base + 0] = history_raw(id(bms_cell_count).state, 1, id(bms_cell_count).has_state());
-            id(history_values)[base + 1] = history_raw(id(bms_total_voltage).state, 100, id(bms_total_voltage).has_state());
-            id(history_values)[base + 2] = history_raw(id(bms_current).state, 100, id(bms_current).has_state());
-            id(history_values)[base + 3] = history_raw(id(bms_power).state, 10, id(bms_power).has_state());
-            id(history_values)[base + 4] = history_raw(id(bms_soc).state, 10, id(bms_soc).has_state());
-            id(history_values)[base + 5] = history_raw(id(bms_nominal_capacity).state, 10, id(bms_nominal_capacity).has_state());
-            id(history_values)[base + 6] = history_raw(id(bms_remaining_capacity).state, 10, id(bms_remaining_capacity).has_state());
-            id(history_values)[base + 7] = history_raw(id(bms_cycles).state, 1, id(bms_cycles).has_state());
-            id(history_values)[base + 8] = history_raw(id(bms_average_cell).state, 1000, id(bms_average_cell).has_state());
-            id(history_values)[base + 9] = history_raw(id(bms_min_cell).state, 1000, id(bms_min_cell).has_state());
-            id(history_values)[base + 10] = history_raw(id(bms_max_cell).state, 1000, id(bms_max_cell).has_state());
-            id(history_values)[base + 11] = history_raw(id(bms_delta_cell).state, 1000, id(bms_delta_cell).has_state());
-            id(history_values)[base + 12] = history_raw(id(bms_min_cell_number).state, 1, id(bms_min_cell_number).has_state());
-            id(history_values)[base + 13] = history_raw(id(bms_max_cell_number).state, 1, id(bms_max_cell_number).has_state());
-            id(history_values)[base + 14] = history_raw(id(bms_temp1).state, 10, id(bms_temp1).has_state());
-            id(history_values)[base + 15] = history_raw(id(bms_temp2).state, 10, id(bms_temp2).has_state());
-            id(history_values)[base + 16] = history_raw(id(bms_cell1).state, 1000, id(bms_cell1).has_state());
-            id(history_values)[base + 17] = history_raw(id(bms_cell2).state, 1000, id(bms_cell2).has_state());
-            id(history_values)[base + 18] = history_raw(id(bms_cell3).state, 1000, id(bms_cell3).has_state());
-            id(history_values)[base + 19] = history_raw(id(bms_cell4).state, 1000, id(bms_cell4).has_state());
+            store_hex(id(history_values_hex), (base + 0) * 4, (uint16_t)(history_raw(id(bms_cell_count).state, 1, id(bms_cell_count).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 1) * 4, (uint16_t)(history_raw(id(bms_total_voltage).state, 100, id(bms_total_voltage).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 2) * 4, (uint16_t)(history_raw(id(bms_current).state, 100, id(bms_current).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 3) * 4, (uint16_t)(history_raw(id(bms_power).state, 10, id(bms_power).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 4) * 4, (uint16_t)(history_raw(id(bms_soc).state, 10, id(bms_soc).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 5) * 4, (uint16_t)(history_raw(id(bms_nominal_capacity).state, 10, id(bms_nominal_capacity).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 6) * 4, (uint16_t)(history_raw(id(bms_remaining_capacity).state, 10, id(bms_remaining_capacity).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 7) * 4, (uint16_t)(history_raw(id(bms_cycles).state, 1, id(bms_cycles).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 8) * 4, (uint16_t)(history_raw(id(bms_average_cell).state, 1000, id(bms_average_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 9) * 4, (uint16_t)(history_raw(id(bms_min_cell).state, 1000, id(bms_min_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 10) * 4, (uint16_t)(history_raw(id(bms_max_cell).state, 1000, id(bms_max_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 11) * 4, (uint16_t)(history_raw(id(bms_delta_cell).state, 1000, id(bms_delta_cell).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 12) * 4, (uint16_t)(history_raw(id(bms_min_cell_number).state, 1, id(bms_min_cell_number).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 13) * 4, (uint16_t)(history_raw(id(bms_max_cell_number).state, 1, id(bms_max_cell_number).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 14) * 4, (uint16_t)(history_raw(id(bms_temp1).state, 10, id(bms_temp1).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 15) * 4, (uint16_t)(history_raw(id(bms_temp2).state, 10, id(bms_temp2).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 16) * 4, (uint16_t)(history_raw(id(bms_cell1).state, 1000, id(bms_cell1).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 17) * 4, (uint16_t)(history_raw(id(bms_cell2).state, 1000, id(bms_cell2).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 18) * 4, (uint16_t)(history_raw(id(bms_cell3).state, 1000, id(bms_cell3).has_state())), 4);
+            store_hex(id(history_values_hex), (base + 19) * 4, (uint16_t)(history_raw(id(bms_cell4).state, 1000, id(bms_cell4).has_state())), 4);
 
             id(history_head) = (slot + 1) % 12;
             if (id(history_count) < 12)
@@ -616,7 +624,20 @@ interval:
             for (uint8_t record = 0; record < id(history_count); record++) {
               const uint8_t slot = (oldest + record) % 12;
               const uint16_t base = slot * 20;
-              const uint32_t epoch = id(history_epochs)[slot];
+              auto read_hex = [](const std::string &buffer, size_t offset, uint8_t digits) -> uint32_t {
+                uint32_t value = 0;
+                for (uint8_t i = 0; i < digits; i++) {
+                  value <<= 4;
+                  if (offset + i >= buffer.size())
+                    continue;
+                  const char ch = buffer[offset + i];
+                  if (ch >= '0' && ch <= '9') value |= ch - '0';
+                  else if (ch >= 'A' && ch <= 'F') value |= ch - 'A' + 10;
+                  else if (ch >= 'a' && ch <= 'f') value |= ch - 'a' + 10;
+                }
+                return value;
+              };
+              const uint32_t epoch = read_hex(id(history_epochs_hex), slot * 8, 8);
 
               send_packet(110, record);
               send_packet(111, (int16_t)((epoch >> 16) & 0xFFFF));
@@ -624,7 +645,7 @@ interval:
 
               for (uint8_t value_index = 0; value_index < 20; value_index++) {
                 send_packet(113 + value_index,
-                            id(history_values)[base + value_index]);
+                            (int16_t)read_hex(id(history_values_hex), (base + value_index) * 4, 4));
               }
 
               ESP_LOGI("HISTORY", "Historischer Datensatz %u/%u gesendet",
