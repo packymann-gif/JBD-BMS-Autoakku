@@ -1,4 +1,4 @@
-# Code-Version: v5-rtc-one-time-migration-fix (Basis-Commit f87ce3cca2f3239c7393117954da02ef3c9030e1)
+# Code-Version: v5-rtc-ntp-on-new-build (Basis-Commit b51fbf1ecd73a7955e218852900b80ba6ab0c37a)
 
 substitutions:
   device_name: jbd-test-bms-v5-auto
@@ -18,103 +18,53 @@ esphome:
       - ds3231.read_time:
           id: rtc_time
       - lambda: |-
-          // __DATE__/__TIME__ stammen vom lokalen Build-Rechner (Europe/Berlin).
-          // Die lokale Buildzeit wird anhand der CET/CEST-Regeln nach UTC umgerechnet.
-          auto rtc_now = id(rtc_time).now();
-          if (!rtc_now.is_valid()) {
-            const char *build_date = __DATE__;
-            const char *build_time = __TIME__;
-            char month_text[4] = {0};
-            int day = 0, year = 0, hour = 0, minute = 0, second = 0;
-            if (sscanf(build_date, "%3s %d %d", month_text, &day, &year) != 3 ||
-                sscanf(build_time, "%d:%d:%d", &hour, &minute, &second) != 3) {
-              ESP_LOGE("rtc", "Build-Zeit konnte nicht gelesen werden.");
-              return;
-            }
-            const char *months = "JanFebMarAprMayJunJulAugSepOctNovDec";
-            const char *month_pos = strstr(months, month_text);
-            if (month_pos == nullptr) {
-              ESP_LOGE("rtc", "Build-Monat ungueltig.");
-              return;
-            }
-            const int month = (month_pos - months) / 3 + 1;
-
-            // Lokales Kalenderdatum zunächst wie UTC in Unix-Sekunden umrechnen.
-            int y = year;
-            y -= (month <= 2);
-            const int era = (y >= 0 ? y : y - 399) / 400;
-            const unsigned yoe = (unsigned)(y - era * 400);
-            const unsigned doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5
-                                 + day - 1;
-            const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-            const int64_t days = (int64_t)era * 146097 + (int64_t)doe - 719468;
-            const int64_t local_epoch = days * 86400LL + hour * 3600LL
-                                        + minute * 60LL + second;
-
-            // Letzter Sonntag im März/Oktober: Beginn 02:00 bzw. Ende 03:00 Ortszeit.
-            auto weekday_sunday0 = [](int64_t day_number) -> int {
-              int w = (int)((day_number + 4) % 7);
-              return w < 0 ? w + 7 : w;
-            };
-            auto days_from_civil = [](int yy, unsigned mm, unsigned dd) -> int64_t {
-              yy -= (mm <= 2);
-              const int ee = (yy >= 0 ? yy : yy - 399) / 400;
-              const unsigned yo = (unsigned)(yy - ee * 400);
-              const unsigned doy2 = (153 * (mm + (mm > 2 ? -3 : 9)) + 2) / 5 + dd - 1;
-              const unsigned doe2 = yo * 365 + yo / 4 - yo / 100 + doy2;
-              return (int64_t)ee * 146097 + (int64_t)doe2 - 719468;
-            };
-            const int march_last_sunday = 31 - weekday_sunday0(days_from_civil(year, 3, 31));
-            const int october_last_sunday = 31 - weekday_sunday0(days_from_civil(year, 10, 31));
-            const bool summer_time =
-                (month > 3 && month < 10) ||
-                (month == 3 && (day > march_last_sunday ||
-                                (day == march_last_sunday && hour >= 2))) ||
-                (month == 10 && (day < october_last_sunday ||
-                                 (day == october_last_sunday && hour < 3)));
-            const int utc_offset_seconds = summer_time ? 7200 : 3600;
-            const int64_t epoch = local_epoch - utc_offset_seconds;
-            struct timeval tv;
-            tv.tv_sec = (time_t)epoch;
-            tv.tv_usec = 0;
-            if (settimeofday(&tv, nullptr) == 0) {
-              id(rtc_needs_write) = true;
-              ESP_LOGW("rtc", "RTC war ungestellt. Setze einmalig auf Build-UTC: %s %s",
-                       build_date, build_time);
-            } else {
-              ESP_LOGE("rtc", "Systemzeit konnte nicht gesetzt werden.");
-            }
-          } else if (id(rtc_legacy_correction_pending)) {
-            // Einmalige Migration: Die vorherige Firmware behandelte lokale Buildzeit
-            // fälschlich als UTC und stellte die RTC dadurch eine Stunde vor.
-            const int64_t corrected_epoch = (int64_t)rtc_now.timestamp - 3600LL;
-            struct timeval tv;
-            tv.tv_sec = (time_t)corrected_epoch;
-            tv.tv_usec = 0;
-            if (settimeofday(&tv, nullptr) == 0) {
-              id(rtc_needs_write) = true;
-              ESP_LOGW("rtc", "Korrigiere alte RTC-Initialisierung einmalig um -1 Stunde.");
-            } else {
-              ESP_LOGE("rtc", "Einmalige RTC-Korrektur fehlgeschlagen.");
-            }
+          // Nur ein neu gebautes Firmware-Image löst eine NTP-Synchronisierung aus.
+          // Der Build-Zeitstempel bleibt über Deep-Sleep-Neustarts hinweg gleich.
+          const std::string build_id = std::string(__DATE__) + " " + __TIME__;
+          if (id(last_synced_build) != build_id) {
+            id(wifi_sync_required) = true;
+            ESP_LOGI("rtc", "Neue Firmware erkannt. Einmalige NTP-Synchronisierung wird gestartet.");
           } else {
-            ESP_LOGI("rtc", "Vorhandene RTC-Zeit ist gueltig; keine Neueinstellung.");
+            id(wifi_sync_required) = false;
+            ESP_LOGI("rtc", "Firmware bereits synchronisiert. RTC-Knopfzelle hält die Uhr; WLAN bleibt aus.");
           }
       - if:
           condition:
-            lambda: return id(rtc_needs_write);
+            lambda: return id(wifi_sync_required);
           then:
-            - ds3231.write_time:
-                id: rtc_time
-            - lambda: |-
-                id(rtc_needs_write) = false;
-                id(rtc_legacy_correction_pending) = false;
-                ESP_LOGI("rtc", "Korrigierte Systemzeit wurde in den DS3231 geschrieben.");
+            - wifi.enable:
+            - wait_until:
+                condition:
+                  wifi.connected:
+                timeout: 45s
+            - wait_until:
+                condition:
+                  lambda: |-
+                    auto now = id(sntp_time).now();
+                    return now.is_valid() && now.timestamp > 1700000000;
+                timeout: 45s
+            - if:
+                condition:
+                  lambda: |-
+                    auto now = id(sntp_time).now();
+                    return now.is_valid() && now.timestamp > 1700000000;
+                then:
+                  - ds3231.write_time:
+                      id: rtc_time
+                  - lambda: |-
+                      id(last_synced_build) = std::string(__DATE__) + " " + __TIME__;
+                      ESP_LOGI("rtc", "NTP-Zeit erfolgreich in DS3231 gespeichert.");
+                else:
+                  - logger.log:
+                      level: WARN
+                      tag: rtc
+                      format: "Keine NTP-Zeit erhalten. Vorhandene RTC-Zeit bleibt erhalten; Synchronisierung wird beim nächsten Start erneut versucht."
+            - wifi.disable:
       - delay: 250ms
       - lambda: |-
           auto now = id(rtc_time).now();
           if (!now.is_valid()) {
-            ESP_LOGE("rtc", "DS3231-Zeit ungültig. RTC muss einmalig korrekt gestellt werden.");
+            ESP_LOGE("rtc", "DS3231-Zeit ungueltig. NTP-Synchronisierung beim naechsten Firmwarestart erneut versuchen.");
           } else {
             ESP_LOGI("rtc", "RTC lokal: %04d-%02d-%02d %02d:%02d:%02d",
                      now.year, now.month, now.day_of_month,
@@ -133,7 +83,15 @@ external_components:
 logger:
   level: INFO
 
-# Kein WLAN und keine API: der Sender arbeitet autonom.
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  enable_on_boot: false
+  fast_connect: true
+  reboot_timeout: 0s
+
+
+# WLAN wird nur nach einem neuen Firmware-Build kurz fuer NTP aktiviert.
 # DS3231 ZS-042: SDA GPIO6, SCL GPIO7, INT/SQW GPIO5.
 i2c:
   sda: GPIO6
@@ -148,6 +106,14 @@ time:
     id: rtc_time
     timezone: Europe/Berlin
     update_interval: never
+
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Berlin
+    servers:
+      - de.pool.ntp.org
+      - europe.pool.ntp.org
+      - pool.ntp.org
 
 
 esp32_ble_tracker:
@@ -183,15 +149,16 @@ globals:
     restore_value: no
     initial_value: "false"
 
-  - id: rtc_needs_write
+  - id: wifi_sync_required
     type: bool
     restore_value: no
     initial_value: "false"
 
-  - id: rtc_legacy_correction_pending
-    type: bool
+  - id: last_synced_build
+    type: std::string
     restore_value: yes
-    initial_value: "true"
+    storage: flash
+    initial_value: '""'
 
   - id: sleep_ms
     type: uint32_t
