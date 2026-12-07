@@ -458,7 +458,7 @@ remote_receiver:
             };
             char payload[256];
             snprintf(payload, sizeof(payload),
-                     "{\\"epoch\\":%lu,\\"raw\\":[",
+                         "{\"epoch\":%lu,\"raw\":[",
                      static_cast<unsigned long>(id(jbd_sample_epoch)));
             for (uint8_t i = 0; i < 20; i++) {
               char item[16];
