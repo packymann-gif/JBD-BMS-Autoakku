@@ -195,6 +195,12 @@ remote_receiver:
             return;
           }
 
+          // Ein neuer Messsatz beginnt mit ID 1. Alte Zeitmarken verwerfen.
+          if (b1 == 1) {
+            id(jbd_timestamp_valid) = false;
+            id(jbd_epoch_hi_valid) = false;
+          }
+
           // RTC-Zeitstempel: zwei 16-Bit-Wörter, jeweils CRC-geprüft
           // und durch die vorhandene Wiederholungslogik entprellt.
           const uint16_t timestamp_word =
@@ -203,14 +209,18 @@ remote_receiver:
           if (b1 == 100) {
             id(jbd_timestamp_valid) = false;
             id(jbd_epoch_hi) = timestamp_word;
+            id(jbd_epoch_hi_valid) = true;
             return;
           }
 
           if (b1 == 101) {
+            if (!id(jbd_epoch_hi_valid))
+              return;
             id(jbd_sample_epoch) =
                 (static_cast<uint32_t>(id(jbd_epoch_hi)) << 16) |
                 timestamp_word;
             id(jbd_timestamp_valid) = id(jbd_sample_epoch) >= 1700000000UL;
+            id(jbd_epoch_hi_valid) = false;
             id(jbd_sample_epoch_sensor).publish_state(id(jbd_sample_epoch));
             ESP_LOGI("JBD_RTC", "Messzeitstempel empfangen: %u",
                      id(jbd_sample_epoch));
@@ -564,6 +574,11 @@ globals:
     initial_value: '0'
 
   - id: jbd_timestamp_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: jbd_epoch_hi_valid
     type: bool
     restore_value: no
     initial_value: 'false'
