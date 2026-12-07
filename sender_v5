@@ -109,11 +109,8 @@ i2c:
 
 ds3231:
   id: rtc_hub
-  interrupt_pin:
-    number: GPIO5
-    mode:
-      input: true
-      pullup: true
+  # Kein separater interrupt_pin-Eintrag: GPIO5 wird unten als
+  # EXT1-Wakeup verwendet. Alarmstatus wird waehrend der Laufzeit gepollt.
   auto_clear_alarms: true
   alarm_check_interval: 1s
   on_alarm_1:
