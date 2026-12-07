@@ -1,9 +1,9 @@
-# Code-Version: v5-rtc-ntp-on-new-build-r3
+# Code-Version: v5-rtc-ntp-on-new-build-r0
 
 substitutions:
   device_name: jbd-test-bms-v5-auto
   bms_mac: "A4:C1:37:53:FD:0F"
-  #bms_password: "224666"
+  #bms_password: ""
 
   # Der DS3231 löst den stündlichen Weckzeitpunkt aus.
   # RTC-Zeitbasis: UTC; ESPHome stellt Europe/Berlin lokal dar.
