@@ -4,12 +4,8 @@ substitutions:
   bms_mac: "A4:C1:37:53:FD:0F"
   bms_password: "224666"
 
-  # EINZIGE ZEITEINSTELLUNG
-  # 120000  = 2 Minuten
-  # 300000  = 5 Minuten
-  # 900000  = 15 Minuten
-  # 3600000 = 60 Minuten
-  send_interval_ms: "3600000"
+  # Der DS3231 löst den stündlichen Weckzeitpunkt aus.
+  # RTC-Zeitbasis: UTC; ESPHome stellt Europe/Berlin lokal dar.
 
 esphome:
   name: ${device_name}
@@ -28,8 +24,33 @@ external_components:
 logger:
   level: INFO
 
-# Kein WLAN und keine API:
-# Der Sender arbeitet autonom und spart Strom.
+# Kein WLAN und keine API: der Sender arbeitet autonom.
+# DS3231 ZS-042: SDA GPIO6, SCL GPIO7, INT/SQW GPIO5.
+i2c:
+  sda: GPIO6
+  scl: GPIO7
+  scan: false
+
+ds3231:
+  id: rtc_hub
+  interrupt_pin:
+    number: GPIO5
+    mode:
+      input: true
+      pullup: true
+  auto_clear_alarms: true
+  alarm_check_interval: 1s
+  on_alarm_1:
+    - logger.log:
+        level: INFO
+        format: "DS3231 Stundenalarm ausgelöst"
+
+time:
+  - platform: ds3231
+    id: rtc_time
+    timezone: Europe/Berlin
+    update_interval: never
+
 
 esp32_ble_tracker:
   scan_parameters:
@@ -55,6 +76,10 @@ remote_transmitter:
 
 deep_sleep:
   id: deep_sleep_control
+  esp32_ext1_wakeup:
+    mode: ANY_LOW
+    pins:
+      - GPIO5
 
 globals:
   - id: tx_done
@@ -222,7 +247,6 @@ interval:
           if (id(tx_done))
             return;
 
-          const uint32_t interval_ms = ${send_interval_ms};
           const uint32_t elapsed = millis();
 
           // Mindestens 30 Sekunden für BLE-Auslesen.
@@ -235,9 +259,7 @@ interval:
             if (elapsed < 40000)
               return;
 
-            id(sleep_ms) =
-              interval_ms > elapsed ? interval_ms - elapsed : 1000;
-
+            id(sleep_ms) = 1000;
             id(tx_done) = true;
             ESP_LOGW("rf_tx", "BMS nicht erreichbar. Gehe schlafen.");
             return;
@@ -441,16 +463,11 @@ interval:
             send_text(67, id(bms_balancing_cells).state);
 
           // Restzeit bis zum nächsten Aufwachzyklus berechnen.
-          const uint32_t after_tx = millis();
-
-          id(sleep_ms) =
-            interval_ms > after_tx ? interval_ms - after_tx : 1000;
-
+          id(sleep_ms) = 1000;
           id(tx_done) = true;
 
           ESP_LOGI("rf_tx",
-                   "Uebertragung abgeschlossen. Schlafdauer: %u ms",
-                   id(sleep_ms));
+                   "Uebertragung abgeschlossen. Warte auf DS3231-Stundenalarm.");
 
       - if:
           condition:
@@ -458,4 +475,3 @@ interval:
           then:
             - deep_sleep.enter:
                 id: deep_sleep_control
-                sleep_duration: !lambda "return id(sleep_ms);"
