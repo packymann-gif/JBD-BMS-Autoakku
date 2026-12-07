@@ -1,0 +1,9 @@
+{
+  "domain": "jbd_bms_history",
+  "name": "JBD BMS Messwertspeicher",
+  "version": "1.0.0",
+  "documentation": "https://github.com/packymann-gif/JBD-Test-BMS-v4-Autoakku",
+  "requirements": [],
+  "codeowners": [],
+  "iot_class": "local_push"
+}
