@@ -1,7 +1,7 @@
-# Code-Version: v6-receiver-ha-recorder-r1
+# Code-Version: v6-receiver-ha-history-r2
 esphome:
   name: c6-allinone
-  friendly_name: C6 All-in-One v6 BMS + Funk r0
+  friendly_name: C6 All-in-One v6 BMS + Funk r2
   comment: Geschirrspüler + 433MHz + JBD-BMS + 868MHz Scanner + Qundis wM-Bus
 
 esp32:
@@ -262,10 +262,20 @@ remote_receiver:
 
             if (b1 == 132) {
               if (id(jbd_history_mask) == 0x000FFFFFUL) {
-                ESP_LOGI("JBD_HISTORY",
-                         "Historischer Datensatz vollständig; Epoch %lu",
+                char payload[256];
+                snprintf(payload, sizeof(payload),
+                         "{\\"epoch\\":%lu,\\"raw\\":[",
                          static_cast<unsigned long>(id(jbd_history_epoch)));
-
+                for (uint8_t i = 0; i < 20; i++) {
+                  char item[16];
+                  snprintf(item, sizeof(item), "%s%d", i ? "," : "",
+                           (int)id(jbd_history_values)[i]);
+                  strncat(payload, item, sizeof(payload) - strlen(payload) - 1);
+                }
+                strncat(payload, "]}", sizeof(payload) - strlen(payload) - 1);
+                id(jbd_bms_history_event).publish_state(payload);
+                ESP_LOGI("JBD_HISTORY", "Historischer Datensatz an Home Assistant übergeben; Epoch %lu",
+                         static_cast<unsigned long>(id(jbd_history_epoch)));
               } else {
                 ESP_LOGW("JBD_HISTORY",
                          "Historischer Datensatz unvollständig (Maske 0x%05lX) - verworfen",
@@ -950,6 +960,12 @@ binary_sensor:
 # ============================================================
 
 text_sensor:
+  - platform: template
+    name: "JBD BMS History Event"
+    id: jbd_bms_history_event
+    internal: true
+    update_interval: never
+
   - platform: template
     name: "JBD Letzte Anzahl an Meldungen"
     id: jbd_last_message_count
