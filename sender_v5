@@ -113,6 +113,31 @@ globals:
     restore_value: no
     initial_value: "1000"
 
+  # 12 stündliche Messsätze: 12 Zeitstempel + 12 x 20 skalierte Messwerte.
+  - id: history_values
+    type: int16_t[240]
+    restore_value: yes
+    storage: flash
+    initial_value: '{}'
+
+  - id: history_epochs
+    type: uint32_t[12]
+    restore_value: yes
+    storage: flash
+    initial_value: '{}'
+
+  - id: history_head
+    type: uint8_t
+    restore_value: yes
+    storage: flash
+    initial_value: '0'
+
+  - id: history_count
+    type: uint8_t
+    restore_value: yes
+    storage: flash
+    initial_value: '0'
+
 sensor:
   - platform: jbd_bms_ble
     jbd_bms_ble_id: jbd_bms
@@ -392,6 +417,49 @@ interval:
             ESP_LOGW("rtc", "Kein gültiger RTC-Zeitstempel; Messung wird ohne Zeitmarke gesendet.");
           }
 
+          // Aktuellen Messsatz dauerhaft im 12er-Ringpuffer sichern.
+          if (sample_time.is_valid()) {
+            const uint8_t slot = id(history_head);
+            const uint16_t base = slot * 20;
+            id(history_epochs)[slot] = sample_time.timestamp;
+
+            auto history_raw = [&](float value, float scale, bool valid) -> int16_t {
+              if (!valid || !std::isfinite(value))
+                return (int16_t)-32768;
+              const float scaled = value * scale;
+              if (scaled < -32767.0f || scaled > 32767.0f)
+                return (int16_t)-32768;
+              return (int16_t)lroundf(scaled);
+            };
+
+            id(history_values)[base + 0] = history_raw(id(bms_cell_count).state, 1, id(bms_cell_count).has_state());
+            id(history_values)[base + 1] = history_raw(id(bms_total_voltage).state, 100, id(bms_total_voltage).has_state());
+            id(history_values)[base + 2] = history_raw(id(bms_current).state, 100, id(bms_current).has_state());
+            id(history_values)[base + 3] = history_raw(id(bms_power).state, 10, id(bms_power).has_state());
+            id(history_values)[base + 4] = history_raw(id(bms_soc).state, 10, id(bms_soc).has_state());
+            id(history_values)[base + 5] = history_raw(id(bms_nominal_capacity).state, 10, id(bms_nominal_capacity).has_state());
+            id(history_values)[base + 6] = history_raw(id(bms_remaining_capacity).state, 10, id(bms_remaining_capacity).has_state());
+            id(history_values)[base + 7] = history_raw(id(bms_cycles).state, 1, id(bms_cycles).has_state());
+            id(history_values)[base + 8] = history_raw(id(bms_average_cell).state, 1000, id(bms_average_cell).has_state());
+            id(history_values)[base + 9] = history_raw(id(bms_min_cell).state, 1000, id(bms_min_cell).has_state());
+            id(history_values)[base + 10] = history_raw(id(bms_max_cell).state, 1000, id(bms_max_cell).has_state());
+            id(history_values)[base + 11] = history_raw(id(bms_delta_cell).state, 1000, id(bms_delta_cell).has_state());
+            id(history_values)[base + 12] = history_raw(id(bms_min_cell_number).state, 1, id(bms_min_cell_number).has_state());
+            id(history_values)[base + 13] = history_raw(id(bms_max_cell_number).state, 1, id(bms_max_cell_number).has_state());
+            id(history_values)[base + 14] = history_raw(id(bms_temp1).state, 10, id(bms_temp1).has_state());
+            id(history_values)[base + 15] = history_raw(id(bms_temp2).state, 10, id(bms_temp2).has_state());
+            id(history_values)[base + 16] = history_raw(id(bms_cell1).state, 1000, id(bms_cell1).has_state());
+            id(history_values)[base + 17] = history_raw(id(bms_cell2).state, 1000, id(bms_cell2).has_state());
+            id(history_values)[base + 18] = history_raw(id(bms_cell3).state, 1000, id(bms_cell3).has_state());
+            id(history_values)[base + 19] = history_raw(id(bms_cell4).state, 1000, id(bms_cell4).has_state());
+
+            id(history_head) = (slot + 1) % 12;
+            if (id(history_count) < 12)
+              id(history_count)++;
+            ESP_LOGI("HISTORY", "Messsatz gespeichert: Slot %u, %u/12 vorhanden",
+                     slot, id(history_count));
+          }
+
           if (id(bms_total_voltage).has_state())
             send_number(2, id(bms_total_voltage).state, 100);
 
@@ -493,6 +561,35 @@ interval:
 
           if (id(bms_balancing_cells).has_state())
             send_text(67, id(bms_balancing_cells).state);
+
+          // Einmal täglich um 03:00 Ortszeit die letzten bis zu 12
+          // gespeicherten Stundenwerte senden. Europe/Berlin berücksichtigt CET/CEST.
+          if (sample_time.is_valid() &&
+              sample_time.hour == 3 && sample_time.minute == 0 &&
+              id(history_count) > 0) {
+            ESP_LOGI("HISTORY", "Starte Übertragung von %u historischen Messsätzen",
+                     id(history_count));
+            const uint8_t oldest =
+                (id(history_head) + 12 - id(history_count)) % 12;
+
+            for (uint8_t record = 0; record < id(history_count); record++) {
+              const uint8_t slot = (oldest + record) % 12;
+              const uint16_t base = slot * 20;
+              const uint32_t epoch = id(history_epochs)[slot];
+
+              send_packet(110, record);
+              send_packet(111, (int16_t)((epoch >> 16) & 0xFFFF));
+              send_packet(112, (int16_t)(epoch & 0xFFFF));
+
+              for (uint8_t value_index = 0; value_index < 20; value_index++) {
+                send_packet(113 + value_index,
+                            id(history_values)[base + value_index]);
+              }
+
+              ESP_LOGI("HISTORY", "Historischer Datensatz %u/%u gesendet",
+                       record + 1, id(history_count));
+            }
+          }
 
           // Restzeit bis zum nächsten Aufwachzyklus berechnen.
           id(sleep_ms) = 1000;
