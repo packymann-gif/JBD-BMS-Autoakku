@@ -1,4 +1,4 @@
-# Code-Version: v5-receiver-timestamp-order-fix-r3
+# Code-Version: v5-receiver-timestamp-order-fix-r4
 esphome:
   name: c6-allinone
   friendly_name: C6 All-in-One v5 BMS + Funk
@@ -124,7 +124,7 @@ remote_receiver:
     number: GPIO1
     inverted: false
   dump:
-    - raw
+    - rc_switch
   tolerance: 50%
   filter: 250us
   idle: 4ms
