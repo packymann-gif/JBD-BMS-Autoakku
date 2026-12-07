@@ -963,7 +963,6 @@ text_sensor:
   - platform: template
     name: "JBD BMS History Event"
     id: jbd_bms_history_event
-    internal: true
     update_interval: never
 
   - platform: template
