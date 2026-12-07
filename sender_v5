@@ -1,4 +1,4 @@
-# Code-Version: v5-rtc-ntp-on-new-build-r2
+# Code-Version: v5-rtc-ntp-on-new-build-r3
 
 substitutions:
   device_name: jbd-test-bms-v5-auto
@@ -50,10 +50,31 @@ esphome:
                 condition:
                   lambda: return id(ntp_sync_done);
                 then:
+                  - lambda: |-
+                      // NTP-Epoch vor dem RTC-Lesen sichern: ds3231.read_time()
+                      // stellt danach die ESP-Systemuhr auf den RTC-Wert um.
+                      id(ntp_sync_epoch) = id(sntp_time).utcnow().timestamp;
+                      auto ntp = id(sntp_time).utcnow();
+                      ESP_LOGI("rtc", "NTP VOR RTC-Schreiben (UTC): %04d-%02d-%02d %02d:%02d:%02d, Epoch=%u",
+                               ntp.year, ntp.month, ntp.day_of_month, ntp.hour, ntp.minute, ntp.second,
+                               (unsigned) id(ntp_sync_epoch));
                   - ds3231.write_time:
                       id: rtc_time
+                  - delay: 500ms
+                  - ds3231.read_time:
+                      id: rtc_time
                   - lambda: |-
-                      ESP_LOGI("rtc", "NTP-Zeit erfolgreich in DS3231 gespeichert.");
+                      auto rtc = id(rtc_time).utcnow();
+                      const int32_t diff = (int32_t)(rtc.timestamp - id(ntp_sync_epoch));
+                      ESP_LOGI("rtc", "DS3231 RUECKLESEN (UTC): %04d-%02d-%02d %02d:%02d:%02d, Epoch=%u",
+                               rtc.year, rtc.month, rtc.day_of_month, rtc.hour, rtc.minute, rtc.second,
+                               (unsigned) rtc.timestamp);
+                      ESP_LOGI("rtc", "RTC minus NTP: %+d Sekunden", diff);
+                      if (std::abs(diff) <= 3) {
+                        ESP_LOGI("rtc", "RTC-Pruefung BESTANDEN: DS3231 stimmt mit NTP ueberein.");
+                      } else {
+                        ESP_LOGE("rtc", "RTC-Pruefung FEHLGESCHLAGEN: DS3231 weicht um %+d Sekunden von NTP ab.", diff);
+                      }
                 else:
                   - logger.log:
                       level: WARN
@@ -122,7 +143,11 @@ time:
       then:
         - lambda: |-
             id(ntp_sync_done) = true;
-            ESP_LOGI("rtc", "SNTP-Zeitabgleich erfolgreich empfangen.");
+            id(ntp_sync_epoch) = id(sntp_time).utcnow().timestamp;
+            auto ntp = id(sntp_time).utcnow();
+            ESP_LOGI("rtc", "SNTP synchronisiert (UTC): %04d-%02d-%02d %02d:%02d:%02d, Epoch=%u",
+                     ntp.year, ntp.month, ntp.day_of_month, ntp.hour, ntp.minute, ntp.second,
+                     (unsigned) id(ntp_sync_epoch));
 
 
 esp32_ble_tracker:
@@ -167,6 +192,11 @@ globals:
     type: bool
     restore_value: no
     initial_value: "false"
+
+  - id: ntp_sync_epoch
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
 
   - id: last_synced_build
     type: std::string
