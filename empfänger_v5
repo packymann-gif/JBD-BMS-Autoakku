@@ -1,0 +1,1371 @@
+
+esphome:
+  name: c6-allinone
+  friendly_name: C6 All-in-One v5 BMS + Funk
+  comment: Geschirrspüler + 433MHz + JBD-BMS + 868MHz Scanner + Qundis wM-Bus
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: ESP32C6
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG
+  hardware_uart: USB_CDC
+  logs:
+    cc1101: ERROR
+
+api:
+  encryption:
+    key: !secret c6_allinone__encryption_key
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  output_power: 20dB
+  power_save_mode: none
+  ap:
+    ssid: C6-All-In-One-Funker-Fallback
+    password: "vUFR(e4[Zn"
+
+captive_portal:
+
+# ============================================================
+# EXTERNE KOMPONENTE
+# ============================================================
+
+external_components:
+  - source: github://hn/esphome-mbus@main
+    components: [mbus, cc1101]
+
+# ============================================================
+# SPI-BUS
+# ============================================================
+
+spi:
+  clk_pin: GPIO5
+  mosi_pin: GPIO4
+  miso_pin: GPIO6
+
+# ============================================================
+# CC1101
+# ============================================================
+
+cc1101:
+  id: cc1101_radio
+  cs_pin: GPIO22
+  gdo0_pin: GPIO23
+
+  frequency: 868.3MHz
+  modulation_type: "2-FSK"
+  symbol_rate: 4800
+  fsk_deviation: 20kHz
+  filter_bandwidth: 203kHz
+
+  packet_mode: true
+  packet_length: !lambda |-
+    return esphome::mbus::wmbus_frame_codec::expected_packet_length(x);
+  crc_enable: false
+  whitening: false
+  sync_mode: "None"
+
+  on_packet:
+    then:
+      - lambda: |-
+          if (id(scan_active)) {
+            char hex[512];
+            format_hex_to(hex, x);
+
+            ESP_LOGI("CC1101",
+                     "PAKET: %s | RSSI: %.1f dBm | LQI: %u | Offset: %.0f Hz | Suchfrequenz: %.3f MHz",
+                     hex,
+                     rssi,
+                     lqi,
+                     freq_offset,
+                     id(scan_frequency_hz) / 1000000.0f);
+          }
+
+# ============================================================
+# wM-BUS DECODER
+# ============================================================
+
+mbus:
+  - id: qundis_wmbus
+    radio_cc1101_id: cc1101_radio
+    meter_id: 0x0418EABD
+    dump_records: true
+
+    on_receive:
+      then:
+        - lambda: |-
+            ESP_LOGI("QUNDIS_WMBUS",
+                     "QUNDIS-Telegramm verarbeitet: %s | CI=0x%02X | %u Bytes | RSSI=%.1f dBm",
+                     LOG_STR_ARG(mbus::mbus_result_to_str(result)),
+                     ci,
+                     static_cast<unsigned>(x.size()),
+                     rssi);
+
+# ============================================================
+# 433 MHz EMPFANG
+# ============================================================
+
+remote_receiver:
+  id: rf_receiver
+  pin:
+    number: GPIO1
+    inverted: false
+  dump:
+    - rc_switch
+  tolerance: 50%
+  filter: 250us
+  idle: 4ms
+
+  # JBD-BMS: 40 Bit, Protokoll 1
+  on_rc_switch:
+    then:
+      - lambda: |-
+          // Nur unser 40-Bit-BMS-Protokoll berücksichtigen.
+          if (x.protocol != 1) {
+            return;
+          }
+
+          const uint64_t packet = x.code;
+
+          // Die ersten 8 Bit müssen 0xA5 sein.
+          const uint8_t b0 = (packet >> 32) & 0xFF;
+          if (b0 != 0xA5) {
+            return;
+          }
+
+          const uint8_t b1 = (packet >> 24) & 0xFF;
+          const uint8_t b2 = (packet >> 16) & 0xFF;
+          const uint8_t b3 = (packet >> 8) & 0xFF;
+          const uint8_t received_crc = packet & 0xFF;
+
+          // Wiederholungen erkennen.
+          if (packet == id(jbd_last_packet)) {
+            if (id(jbd_repeat_count) < 255) {
+              id(jbd_repeat_count)++;
+            }
+          } else {
+            id(jbd_last_packet) = packet;
+            id(jbd_repeat_count) = 1;
+            id(jbd_packet_processed) = false;
+          }
+
+          // Mindestens zwei identische Telegramme abwarten.
+          if (id(jbd_repeat_count) < 2 ||
+              id(jbd_packet_processed)) {
+            return;
+          }
+
+          id(jbd_packet_processed) = true;
+
+          // CRC8: Polynom 0x07, Initialwert 0.
+          uint8_t crc = 0;
+          const uint8_t bytes[4] = {b0, b1, b2, b3};
+
+          for (int i = 0; i < 4; i++) {
+            crc ^= bytes[i];
+
+            for (int bit = 0; bit < 8; bit++) {
+              if (crc & 0x80) {
+                crc = (crc << 1) ^ 0x07;
+              } else {
+                crc <<= 1;
+              }
+            }
+          }
+
+          if (crc != received_crc) {
+            id(jbd_crc_errors)++;
+            id(jbd_crc_error_sensor).publish_state(id(jbd_crc_errors));
+
+            ESP_LOGW("JBD_RF",
+                     "CRC FEHLER: ID=%u empfangen=%02X berechnet=%02X",
+                     b1, received_crc, crc);
+            return;
+          }
+          // Meldungen zählen: jede der 34 IDs nur einmal
+          if (b1 == 1) {
+            id(jbd_message_count) = 0;
+            id(jbd_seen_mask) = 0;
+          }
+
+          int idx = -1;
+
+          if (b1 >= 1 && b1 <= 20)
+            idx = b1 - 1;
+          else if (b1 >= 32 && b1 <= 41)
+            idx = b1 - 12;
+          else if (b1 >= 64 && b1 <= 67)
+            idx = b1 - 34;
+
+          if (idx >= 0) {
+            uint64_t bit = 1ULL << idx;
+
+            if (!(id(jbd_seen_mask) & bit)) {
+              id(jbd_seen_mask) |= bit;
+              id(jbd_message_count)++;
+
+              id(jbd_last_message_count).publish_state(
+                std::to_string(id(jbd_message_count)) + " von 34"
+              );
+            }
+          }
+          // Gültiger BMS-Funkempfang: Empfangszeit aktualisieren.
+          id(jbd_last_rx_ms) = millis();
+          id(jbd_has_received) = true;
+          // Gültiges Telegramm.
+          id(jbd_valid_packets)++;
+          id(jbd_valid_sensor).publish_state(id(jbd_valid_packets));
+
+          id(jbd_last_id_sensor).publish_state(b1);
+          ESP_LOGI("JBD_ZAEHLER", "Empfangene ID: %u", b1);
+
+          const uint16_t raw_unsigned =
+              (static_cast<uint16_t>(b2) << 8) | b3;
+
+          const int16_t raw_signed =
+              static_cast<int16_t>(raw_unsigned);
+
+          ESP_LOGD("JBD_RF",
+                   "Gültig: ID=%u RAW=%d CRC=%02X Wiederholungen=%u",
+                   b1,
+                   raw_signed,
+                   received_crc,
+                   id(jbd_repeat_count));
+
+          // --------------------------------------------------
+          // NUMERISCHE MESSWERTE
+          // --------------------------------------------------
+
+          switch (b1) {
+            case 1:
+              id(jbd_cell_count).publish_state(raw_unsigned);
+              break;
+
+            case 2:
+              id(jbd_total_voltage).publish_state(raw_signed / 100.0f);
+              break;
+
+            case 3:
+              id(jbd_current).publish_state(raw_signed / 100.0f);
+              break;
+
+            case 4:
+              id(jbd_power).publish_state(raw_signed / 10.0f);
+              break;
+
+            case 5:
+              id(jbd_soc).publish_state(raw_unsigned / 10.0f);
+              break;
+
+            case 6:
+              id(jbd_nominal_capacity).publish_state(raw_unsigned / 10.0f);
+              break;
+
+            case 7:
+              id(jbd_remaining_capacity).publish_state(raw_unsigned / 10.0f);
+              break;
+
+            case 8:
+              id(jbd_cycles).publish_state(raw_unsigned);
+              break;
+
+            case 9:
+              id(jbd_avg_cell).publish_state(raw_unsigned / 1000.0f);
+              break;
+
+            case 10:
+              id(jbd_min_cell).publish_state(raw_unsigned / 1000.0f);
+              break;
+
+            case 11:
+              id(jbd_max_cell).publish_state(raw_unsigned / 1000.0f);
+              break;
+
+            case 12:
+              id(jbd_delta_cell).publish_state(raw_unsigned / 1000.0f);
+              break;
+
+            case 13:
+              id(jbd_min_cell_number).publish_state(raw_unsigned);
+              break;
+
+            case 14:
+              id(jbd_max_cell_number).publish_state(raw_unsigned);
+              break;
+
+            case 15:
+              id(jbd_temp1).publish_state(raw_signed / 10.0f);
+              break;
+
+            case 16:
+              id(jbd_temp2).publish_state(raw_signed / 10.0f);
+              break;
+
+            case 17:
+              id(jbd_cell_voltage_1).publish_state(raw_unsigned / 1000.0f);
+              break;
+
+            case 18:
+              id(jbd_cell_voltage_2).publish_state(raw_unsigned / 1000.0f);
+              break;
+
+            case 19:
+              id(jbd_cell_voltage_3).publish_state(raw_unsigned / 1000.0f);
+              break;
+
+            case 20:
+              id(jbd_cell_voltage_4).publish_state(raw_unsigned / 1000.0f);
+              break;
+          }
+
+          // --------------------------------------------------
+          // STATUS-BITS
+          // --------------------------------------------------
+
+          switch (b1) {
+            case 32:
+              id(jbd_online).publish_state(raw_unsigned != 0);
+              break;
+
+            case 33:
+              id(jbd_charging).publish_state(raw_unsigned != 0);
+              break;
+
+            case 34:
+              id(jbd_discharging).publish_state(raw_unsigned != 0);
+              break;
+
+            case 35:
+              id(jbd_balancing).publish_state(raw_unsigned != 0);
+              break;
+
+            case 36:
+              id(jbd_cell_ovp).publish_state(raw_unsigned != 0);
+              break;
+
+            case 37:
+              id(jbd_cell_uvp).publish_state(raw_unsigned != 0);
+              break;
+
+            case 38:
+              id(jbd_pack_ovp).publish_state(raw_unsigned != 0);
+              break;
+
+            case 39:
+              id(jbd_pack_uvp).publish_state(raw_unsigned != 0);
+              break;
+
+            case 40:
+              id(jbd_charge_otp).publish_state(raw_unsigned != 0);
+              break;
+
+            case 41:
+              id(jbd_discharge_otp).publish_state(raw_unsigned != 0);
+              break;
+          }
+
+          // --------------------------------------------------
+          // TEXTDATEN
+          // Byte 2 = Zeichenposition
+          // Byte 3 = ASCII-Zeichen
+          // NUL beendet den jeweiligen Text.
+          // --------------------------------------------------
+
+          if (b1 >= 64 && b1 <= 67) {
+            const uint8_t position = b2;
+            const char character = static_cast<char>(b3);
+
+            std::string *buffer = nullptr;
+
+            switch (b1) {
+              case 64:
+                buffer = &id(jbd_model_buffer);
+                break;
+              case 65:
+                buffer = &id(jbd_errors_buffer);
+                break;
+              case 66:
+                buffer = &id(jbd_operation_buffer);
+                break;
+              case 67:
+                buffer = &id(jbd_balancing_buffer);
+                break;
+            }
+
+            if (buffer != nullptr && position < 48) {
+              if (position == 0) {
+                buffer->clear();
+              }
+
+              if (character == '\0') {
+                if (buffer->size() > position) {
+                  buffer->resize(position);
+                }
+
+                switch (b1) {
+                  case 64:
+                    id(jbd_model).publish_state(*buffer);
+                    break;
+                  case 65:
+                    id(jbd_errors).publish_state(*buffer);
+                    break;
+                  case 66:
+                    id(jbd_operation_status).publish_state(*buffer);
+                    break;
+                  case 67:
+                    id(jbd_balancing_cells).publish_state(*buffer);
+                    break;
+                }
+
+                ESP_LOGI("JBD_RF",
+                         "Text ID %u empfangen: %s",
+                         b1,
+                         buffer->c_str());
+
+              } else {
+                if (buffer->size() <= position) {
+                  buffer->resize(position + 1, ' ');
+                }
+
+                (*buffer)[position] = character;
+              }
+            }
+          }
+
+# ============================================================
+# 433 MHz SENDER
+# ============================================================
+
+remote_transmitter:
+  pin:
+    number: GPIO3
+    inverted: false
+  carrier_duty_percent: 100%
+  non_blocking: false
+
+# ============================================================
+# GLOBALE VARIABLEN
+# ============================================================
+
+globals:
+  - id: jbd_message_count
+    type: uint8_t
+    initial_value: '0'
+
+  - id: jbd_seen_mask
+    type: uint64_t
+    initial_value: '0'
+  
+  - id: jbd_has_received
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: jbd_last_rx_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  
+  - id: rf_program_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: scan_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: q_wmbus_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: scan_frequency_hz
+    type: float
+    restore_value: no
+    initial_value: '863000000.0'
+
+  # BMS-Empfang
+  - id: jbd_last_packet
+    type: uint64_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: jbd_repeat_count
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: jbd_packet_processed
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: jbd_valid_packets
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: jbd_crc_errors
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  # Textpuffer
+  - id: jbd_model_buffer
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+
+  - id: jbd_errors_buffer
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+
+  - id: jbd_operation_buffer
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+
+  - id: jbd_balancing_buffer
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+
+# ============================================================
+# JBD-BMS SENSOREN
+# ============================================================
+
+sensor:
+  - platform: template
+    name: "JBD Alter letzter Funkempfang"
+    id: jbd_rx_age
+    unit_of_measurement: "min"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      if (!id(jbd_has_received))
+        return NAN;
+
+      return (uint32_t)(millis() - id(jbd_last_rx_ms)) / 60000.0f;
+  - platform: template
+    name: "JBD Zellanzahl"
+    id: jbd_cell_count
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    name: "JBD Gesamtspannung"
+    id: jbd_total_voltage
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: never
+
+  - platform: template
+    name: "JBD Strom"
+    id: jbd_current
+    unit_of_measurement: "A"
+    device_class: current
+    state_class: measurement
+    accuracy_decimals: 2
+    update_interval: never
+
+  - platform: template
+    name: "JBD Leistung"
+    id: jbd_power
+    unit_of_measurement: "W"
+    device_class: power
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    name: "JBD Ladezustand"
+    id: jbd_soc
+    unit_of_measurement: "%"
+    device_class: battery
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    name: "JBD Nennkapazität"
+    id: jbd_nominal_capacity
+    unit_of_measurement: "Ah"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    name: "JBD Restkapazität"
+    id: jbd_remaining_capacity
+    unit_of_measurement: "Ah"
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    name: "JBD Ladezyklen"
+    id: jbd_cycles
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: never
+
+  - platform: template
+    name: "JBD Durchschnittliche Zellspannung"
+    id: jbd_avg_cell
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  - platform: template
+    name: "JBD Niedrigste Zellspannung"
+    id: jbd_min_cell
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  - platform: template
+    name: "JBD Höchste Zellspannung"
+    id: jbd_max_cell
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  - platform: template
+    name: "JBD Zellspannungsdifferenz"
+    id: jbd_delta_cell
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  - platform: template
+    name: "JBD Nummer niedrigste Zelle"
+    id: jbd_min_cell_number
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    name: "JBD Nummer höchste Zelle"
+    id: jbd_max_cell_number
+    accuracy_decimals: 0
+    update_interval: never
+
+  - platform: template
+    name: "JBD Temperatur 1"
+    id: jbd_temp1
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    name: "JBD Temperatur 2"
+    id: jbd_temp2
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
+    name: "JBD Zellspannung 1"
+    id: jbd_cell_voltage_1
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  - platform: template
+    name: "JBD Zellspannung 2"
+    id: jbd_cell_voltage_2
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  - platform: template
+    name: "JBD Zellspannung 3"
+    id: jbd_cell_voltage_3
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  - platform: template
+    name: "JBD Zellspannung 4"
+    id: jbd_cell_voltage_4
+    unit_of_measurement: "V"
+    device_class: voltage
+    state_class: measurement
+    accuracy_decimals: 3
+    update_interval: never
+
+  # Diagnose
+  - platform: template
+    name: "JBD Gültige Funktelegramme"
+    id: jbd_valid_sensor
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    state_class: total_increasing
+    update_interval: never
+
+  - platform: template
+    name: "JBD CRC Fehler"
+    id: jbd_crc_error_sensor
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    state_class: total_increasing
+    update_interval: never
+
+  - platform: template
+    name: "JBD Letzte Telegramm-ID"
+    id: jbd_last_id_sensor
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: never
+
+# ============================================================
+# JBD-BMS STATUS
+# ============================================================
+
+binary_sensor:
+  - platform: template
+    name: "JBD Online"
+    id: jbd_online
+
+  - platform: template
+    name: "JBD Lädt"
+    id: jbd_charging
+
+  - platform: template
+    name: "JBD Entlädt"
+    id: jbd_discharging
+
+  - platform: template
+    name: "JBD Balancing aktiv"
+    id: jbd_balancing
+
+  - platform: template
+    name: "JBD Zell Überspannung"
+    id: jbd_cell_ovp
+
+  - platform: template
+    name: "JBD Zell Unterspannung"
+    id: jbd_cell_uvp
+
+  - platform: template
+    name: "JBD Pack Überspannung"
+    id: jbd_pack_ovp
+
+  - platform: template
+    name: "JBD Pack Unterspannung"
+    id: jbd_pack_uvp
+
+  - platform: template
+    name: "JBD Ladetemperatur Alarm"
+    id: jbd_charge_otp
+
+  - platform: template
+    name: "JBD Entladetemperatur Alarm"
+    id: jbd_discharge_otp
+
+# ============================================================
+# JBD-BMS TEXTSENSOREN
+# ============================================================
+
+text_sensor:
+  - platform: template
+    name: "JBD Letzte Anzahl an Meldungen"
+    id: jbd_last_message_count
+    icon: "mdi:counter"
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    name: "JBD Funkempfang Status"
+    id: jbd_rx_status
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      if (!id(jbd_has_received))
+        return {"WARTE AUF DATEN"};
+
+      if ((uint32_t)(millis() - id(jbd_last_rx_ms)) < 4200000UL)
+        return {"AKTUELL"};
+
+      return {"VERALTET"};
+  
+  - platform: template
+    name: "JBD Modell"
+    id: jbd_model
+    update_interval: never
+
+  - platform: template
+    name: "JBD Fehler"
+    id: jbd_errors
+    update_interval: never
+
+  - platform: template
+    name: "JBD Betriebsstatus"
+    id: jbd_operation_status
+    update_interval: never
+
+  - platform: template
+    name: "JBD Balancierende Zellen"
+    id: jbd_balancing_cells
+    update_interval: never
+
+# ============================================================
+# SCHALTER
+# ============================================================
+
+switch:
+
+  # 433 MHz Scanner
+  - platform: gpio
+    name: "433 MHz Scanner"
+    id: scanner_433
+    pin: GPIO0
+    restore_mode: ALWAYS_ON
+
+  # ----------------------------------------------------------
+  # 868 MHz ALLGEMEINER SUCHSCANNER
+  # ----------------------------------------------------------
+
+  - platform: template
+    name: "868 MHz Scanner"
+    id: scanner_868
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+    turn_on_action:
+      - if:
+          condition:
+            lambda: 'return id(q_wmbus_active);'
+          then:
+            - switch.turn_off: q_wmbus_scanner
+
+      - script.stop: cc1101_suchlauf
+      - cc1101.set_idle
+
+      - lambda: |-
+          id(scan_active) = true;
+          id(scan_frequency_hz) = 863000000.0f;
+
+      - logger.log:
+          level: INFO
+          format: "CC1101 Suchlauf 863-870 MHz gestartet"
+
+      - script.execute: cc1101_suchlauf
+
+    turn_off_action:
+      - lambda: |-
+          id(scan_active) = false;
+
+      - script.stop: cc1101_suchlauf
+      - cc1101.set_idle
+
+      - logger.log:
+          level: INFO
+          format: "CC1101 Suchlauf gestoppt"
+
+  # ----------------------------------------------------------
+  # QUNDIS wM-BUS C1 SCANNER
+  # ----------------------------------------------------------
+
+  - platform: template
+    name: "QUNDIS wM-Bus 868,95 MHz"
+    id: q_wmbus_scanner
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+    turn_on_action:
+      - switch.turn_off: scanner_868
+
+      - script.stop: cc1101_suchlauf
+      - cc1101.set_idle
+
+      - lambda: |-
+          id(scan_active) = false;
+          id(q_wmbus_active) = true;
+
+          id(cc1101_radio).set_frequency(868950000.0f);
+
+          id(cc1101_radio).set_modulation_type(
+            esphome::cc1101::Modulation::MODULATION_2_FSK);
+
+          id(cc1101_radio).set_symbol_rate(100000.0f);
+          id(cc1101_radio).set_fsk_deviation(38000.0f);
+          id(cc1101_radio).set_filter_bandwidth(270000.0f);
+          id(cc1101_radio).set_if_frequency(203125.0f);
+
+          id(cc1101_radio).set_channel(0);
+          id(cc1101_radio).set_channel_spacing(200000.0f);
+          id(cc1101_radio).set_num_preamble(2);
+
+          id(cc1101_radio).set_sync_mode(
+            esphome::cc1101::SyncMode::SYNC_MODE_16_16);
+
+          id(cc1101_radio).set_sync1(0x54);
+          id(cc1101_radio).set_sync0(0x3D);
+
+          id(cc1101_radio).set_manchester(false);
+          id(cc1101_radio).set_dc_blocking_filter(true);
+          id(cc1101_radio).set_crc_enable(false);
+          id(cc1101_radio).set_whitening(false);
+
+          id(cc1101_radio).set_bs_limit(
+            esphome::cc1101::BsLimit::BS_LIMIT_3P125_PERCENT);
+
+          id(cc1101_radio).set_foc_bs_cs_gate(true);
+          id(cc1101_radio).set_foc_pre_k(
+            esphome::cc1101::FocPreK::FOC_PRE_K_2K);
+          id(cc1101_radio).set_foc_post_k(
+            esphome::cc1101::FocPostK::FOC_POST_K_K_2);
+          id(cc1101_radio).set_foc_limit(
+            esphome::cc1101::FocLimit::FOC_LIMIT_BW_4);
+
+          id(cc1101_radio).set_bs_pre_ki(
+            esphome::cc1101::BsPreKi::BS_PRE_KI_3KI);
+          id(cc1101_radio).set_bs_pre_kp(
+            esphome::cc1101::BsPreKp::BS_PRE_KP_4KP);
+          id(cc1101_radio).set_bs_post_ki(
+            esphome::cc1101::BsPostKi::BS_POST_KI_KI_2);
+          id(cc1101_radio).set_bs_post_kp(
+            esphome::cc1101::BsPostKp::BS_POST_KP_KP);
+
+      - delay: 100ms
+      - cc1101.begin_rx
+
+      - logger.log:
+          level: INFO
+          format: "QUNDIS wM-Bus C1 aktiv: 868,95 MHz / 100 kbit/s / ID 68741821"
+
+    turn_off_action:
+      - lambda: |-
+          id(q_wmbus_active) = false;
+
+      - cc1101.set_idle
+
+      - lambda: |-
+          id(cc1101_radio).set_frequency(868300000.0f);
+
+          id(cc1101_radio).set_modulation_type(
+            esphome::cc1101::Modulation::MODULATION_2_FSK);
+
+          id(cc1101_radio).set_symbol_rate(4800.0f);
+          id(cc1101_radio).set_fsk_deviation(20000.0f);
+          id(cc1101_radio).set_filter_bandwidth(203000.0f);
+          id(cc1101_radio).set_if_frequency(153000.0f);
+
+          id(cc1101_radio).set_channel(0);
+          id(cc1101_radio).set_channel_spacing(200000.0f);
+
+          id(cc1101_radio).set_sync_mode(
+            esphome::cc1101::SyncMode::SYNC_MODE_NONE);
+
+          id(cc1101_radio).set_sync1(0xD3);
+          id(cc1101_radio).set_sync0(0x91);
+
+          id(cc1101_radio).set_num_preamble(2);
+          id(cc1101_radio).set_manchester(false);
+          id(cc1101_radio).set_crc_enable(false);
+          id(cc1101_radio).set_whitening(false);
+
+          id(cc1101_radio).set_bs_limit(
+            esphome::cc1101::BsLimit::BS_LIMIT_12P5_PERCENT);
+
+      - cc1101.set_idle
+
+      - logger.log:
+          level: INFO
+          format: "QUNDIS wM-Bus beendet; CC1101-Grundkonfiguration wiederhergestellt"
+
+  # ----------------------------------------------------------
+  # GESCHIRRSPÜLER
+  # ----------------------------------------------------------
+
+  - platform: template
+    name: "Geschirrspüler 433 MHz - 15 Minuten"
+    id: rf_5min_switch
+    optimistic: true
+
+    turn_on_action:
+      - lambda: |-
+          id(rf_program_active) = true;
+
+      - script.execute: rf_program
+      - script.execute: rf_timeout
+
+    turn_off_action:
+      - lambda: |-
+          id(rf_program_active) = false;
+
+      - script.stop: rf_program
+      - script.stop: rf_timeout
+
+# ============================================================
+# 433 MHz SENDETASTEN
+# ============================================================
+
+button:
+
+  - platform: template
+    name: "433 MHz - Trockenfutter"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100000000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Power"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "110000010000001100000001"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+      - delay: 1000ms
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "000001000000000000000000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Tür"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "101000010000001100000010"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Automatik"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100100010000001100000100"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Eco"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100010010000001100001000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - 1h Schnell"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100001010000001100010000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Intensiv"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000110000001100100000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Nacht"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000011000001101000000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - App Remote"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010100001110000000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Start"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010010001100000011"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+      - delay: 500ms
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "000000001000000000000000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Pause"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010010001100000011"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+      - delay: 4s
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "000000001000000000000000"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Duftspender 1 An"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100001011"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Duftspender 1 Aus"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100001100"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Duftspender 2 An"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100001101"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+  - platform: template
+    name: "433 MHz - Duftspender 2 Aus"
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100001110"
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 10
+            wait_time: 0s
+
+# ============================================================
+# SKRIPTE
+# ============================================================
+
+script:
+
+  # ----------------------------------------------------------
+  # CC1101 ALLGEMEINER SUCHLAUF
+  # ----------------------------------------------------------
+
+  - id: cc1101_suchlauf
+    mode: restart
+    then:
+      - while:
+          condition:
+            lambda: 'return id(scan_active);'
+          then:
+
+            # 2-FSK, 4800 Baud
+            - cc1101.set_frequency:
+                value: !lambda 'return id(scan_frequency_hz);'
+            - cc1101.set_modulation_type: "2-FSK"
+            - cc1101.set_symbol_rate: 4800
+            - cc1101.set_fsk_deviation: 20kHz
+            - cc1101.set_filter_bandwidth: 203kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # 2-FSK, 9600 Baud
+            - cc1101.set_symbol_rate: 9600
+            - cc1101.set_fsk_deviation: 40kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # 2-FSK, 19200 Baud
+            - cc1101.set_symbol_rate: 19200
+            - cc1101.set_fsk_deviation: 50kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # GFSK, 4800 Baud
+            - cc1101.set_modulation_type: "GFSK"
+            - cc1101.set_symbol_rate: 4800
+            - cc1101.set_fsk_deviation: 20kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # GFSK, 9600 Baud
+            - cc1101.set_symbol_rate: 9600
+            - cc1101.set_fsk_deviation: 40kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # GFSK, 19200 Baud
+            - cc1101.set_symbol_rate: 19200
+            - cc1101.set_fsk_deviation: 50kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # 4-FSK, 4800 Baud
+            - cc1101.set_modulation_type: "4-FSK"
+            - cc1101.set_symbol_rate: 4800
+            - cc1101.set_fsk_deviation: 20kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # 4-FSK, 9600 Baud
+            - cc1101.set_symbol_rate: 9600
+            - cc1101.set_fsk_deviation: 40kHz
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # MSK, 4800 Baud
+            - cc1101.set_modulation_type: "MSK"
+            - cc1101.set_symbol_rate: 4800
+            - cc1101.set_msk_deviation: 2
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # MSK, 9600 Baud
+            - cc1101.set_symbol_rate: 9600
+            - cc1101.set_msk_deviation: 2
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # ASK/OOK, 4800 Baud
+            - cc1101.set_modulation_type: "ASK/OOK"
+            - cc1101.set_symbol_rate: 4800
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # ASK/OOK, 9600 Baud
+            - cc1101.set_symbol_rate: 9600
+            - cc1101.begin_rx
+            - delay: 250ms
+
+            # Nächster Frequenzschritt
+            - lambda: |-
+                id(scan_frequency_hz) += 100000.0f;
+
+                if (id(scan_frequency_hz) > 870000000.0f) {
+                  id(scan_frequency_hz) = 863000000.0f;
+                  ESP_LOGI("CC1101",
+                           "Frequenzdurchlauf abgeschlossen - neuer Durchlauf");
+                }
+
+  # ----------------------------------------------------------
+  # GESCHIRRSPÜLER DAUERBETRIEB
+  # ----------------------------------------------------------
+
+  - id: rf_program
+    mode: restart
+    then:
+      - while:
+          condition:
+            lambda: 'return id(rf_program_active);'
+          then:
+            - remote_transmitter.transmit_rc_switch_raw:
+                code: "110000010000001100000001"
+                protocol:
+                  pulse_length: 320
+                repeat:
+                  times: 10
+                  wait_time: 0s
+
+            - delay: 500ms
+
+            - remote_transmitter.transmit_rc_switch_raw:
+                code: "000001000000000000000000"
+                protocol:
+                  pulse_length: 320
+                repeat:
+                  times: 10
+                  wait_time: 0s
+
+            - delay: 15s
+
+  # ----------------------------------------------------------
+  # GESCHIRRSPÜLER TIMEOUT
+  # ----------------------------------------------------------
+
+  - id: rf_timeout
+    mode: restart
+    then:
+      - delay: 15min
+      - switch.turn_off: rf_5min_switch
