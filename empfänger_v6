@@ -1,4 +1,4 @@
-# Code-Version: v6-receiver-build-fix-r0
+# Code-Version: v6-receiver-ha-recorder-r1
 esphome:
   name: c6-allinone
   friendly_name: C6 All-in-One v6 BMS + Funk r0
@@ -34,10 +34,6 @@ wifi:
 
 captive_portal:
 
-# InfluxDB v2: direkter Schreibzugriff ins lokale HA-InfluxDB-Addon.
-# secrets.yaml benötigt: influxdb_authorization: "Token <dein API-Token>"
-http_request:
-  timeout: 8s
 
 # ============================================================
 # EXTERNE KOMPONENTE
@@ -269,7 +265,7 @@ remote_receiver:
                 ESP_LOGI("JBD_HISTORY",
                          "Historischer Datensatz vollständig; Epoch %lu",
                          static_cast<unsigned long>(id(jbd_history_epoch)));
-                id(jbd_influx_history_write).execute();
+
               } else {
                 ESP_LOGW("JBD_HISTORY",
                          "Historischer Datensatz unvollständig (Maske 0x%05lX) - verworfen",
@@ -419,7 +415,7 @@ remote_receiver:
           // Nach dem letzten numerischen Messwert ist der Snapshot komplett.
           // Der Zeitstempel wurde unmittelbar davor vom Sender übertragen.
           if (b1 == 20 && id(jbd_timestamp_valid)) {
-            id(jbd_influx_write).execute();
+
           }
 
           // --------------------------------------------------
@@ -1383,154 +1379,6 @@ button:
 # ============================================================
 
 script:
-
-  # ----------------------------------------------------------
-  # JBD-BMS: historischen Datensatz nur bei vollständigem Empfang schreiben
-  # ----------------------------------------------------------
-  - id: jbd_influx_history_write
-    mode: single
-    then:
-      - http_request.post:
-          url: "http://192.168.1.33:8086/api/v2/write?org=homeassistant&bucket=jbd_bms_300a&precision=s"
-          request_headers:
-            Authorization: !secret influxdb_authorization
-            Content-Type: "text/plain; charset=utf-8"
-          body: !lambda |-
-            std::string line = "jbd_bms,source=autoakku";
-            bool first = true;
-            auto add = [&](const char *key, int16_t raw, float scale) {
-              if (raw == (int16_t)-32768)
-                return;
-              if (first)
-                line += " ";
-              else
-                line += ",";
-              line += key;
-              line += "=";
-              line += std::to_string(static_cast<float>(raw) / scale);
-              first = false;
-            };
-
-            add("cell_count", id(jbd_history_values)[0], 1);
-            add("total_voltage", id(jbd_history_values)[1], 100);
-            add("current", id(jbd_history_values)[2], 100);
-            add("power", id(jbd_history_values)[3], 10);
-            add("soc", id(jbd_history_values)[4], 10);
-            add("nominal_capacity", id(jbd_history_values)[5], 10);
-            add("remaining_capacity", id(jbd_history_values)[6], 10);
-            add("cycles", id(jbd_history_values)[7], 1);
-            add("average_cell", id(jbd_history_values)[8], 1000);
-            add("min_cell", id(jbd_history_values)[9], 1000);
-            add("max_cell", id(jbd_history_values)[10], 1000);
-            add("delta_cell", id(jbd_history_values)[11], 1000);
-            add("min_cell_number", id(jbd_history_values)[12], 1);
-            add("max_cell_number", id(jbd_history_values)[13], 1);
-            add("temp1", id(jbd_history_values)[14], 10);
-            add("temp2", id(jbd_history_values)[15], 10);
-            add("cell_voltage_1", id(jbd_history_values)[16], 1000);
-            add("cell_voltage_2", id(jbd_history_values)[17], 1000);
-            add("cell_voltage_3", id(jbd_history_values)[18], 1000);
-            add("cell_voltage_4", id(jbd_history_values)[19], 1000);
-
-            if (first)
-              return std::string("");
-
-            line += " ";
-            line += std::to_string(id(jbd_history_epoch));
-            ESP_LOGI("JBD_INFLUX", "Schreibe historischen BMS-Satz: Epoch %lu",
-                     static_cast<unsigned long>(id(jbd_history_epoch)));
-            return line;
-          on_response:
-            then:
-              - lambda: |-
-                  if (response->status_code >= 200 && response->status_code < 300) {
-                    ESP_LOGI("JBD_INFLUX", "Historischer Datensatz gespeichert.");
-                  } else {
-                    ESP_LOGE("JBD_INFLUX", "Historischer InfluxDB-Write fehlgeschlagen: HTTP %d",
-                             response->status_code);
-                  }
-          on_error:
-            then:
-              - logger.log:
-                  level: ERROR
-                  tag: JBD_INFLUX
-                  format: "Historischer InfluxDB-Write fehlgeschlagen (Netzwerkfehler)."
-
-  # ----------------------------------------------------------
-  # JBD-BMS: vollständigen Messsatz mit Sender-RTC-Zeit an InfluxDB senden
-  # ----------------------------------------------------------
-  - id: jbd_influx_write
-    mode: single
-    then:
-      - http_request.post:
-          url: "http://192.168.1.33:8086/api/v2/write?org=homeassistant&bucket=jbd_bms_300a&precision=s"
-          request_headers:
-            Authorization: !secret influxdb_authorization
-            Content-Type: "text/plain; charset=utf-8"
-          body: !lambda |-
-            std::string line = "jbd_bms,source=autoakku";
-            bool first = true;
-            auto add = [&](const char *key, float value, bool valid) {
-              if (!valid || !std::isfinite(value))
-                return;
-              if (first)
-                line += " ";
-              else
-                line += ",";
-              line += key;
-              line += "=";
-              line += std::to_string(value);
-              first = false;
-            };
-
-            add("cell_count", id(jbd_cell_count).state, id(jbd_cell_count).has_state());
-            add("total_voltage", id(jbd_total_voltage).state, id(jbd_total_voltage).has_state());
-            add("current", id(jbd_current).state, id(jbd_current).has_state());
-            add("power", id(jbd_power).state, id(jbd_power).has_state());
-            add("soc", id(jbd_soc).state, id(jbd_soc).has_state());
-            add("nominal_capacity", id(jbd_nominal_capacity).state, id(jbd_nominal_capacity).has_state());
-            add("remaining_capacity", id(jbd_remaining_capacity).state, id(jbd_remaining_capacity).has_state());
-            add("cycles", id(jbd_cycles).state, id(jbd_cycles).has_state());
-            add("average_cell", id(jbd_avg_cell).state, id(jbd_avg_cell).has_state());
-            add("min_cell", id(jbd_min_cell).state, id(jbd_min_cell).has_state());
-            add("max_cell", id(jbd_max_cell).state, id(jbd_max_cell).has_state());
-            add("delta_cell", id(jbd_delta_cell).state, id(jbd_delta_cell).has_state());
-            add("min_cell_number", id(jbd_min_cell_number).state, id(jbd_min_cell_number).has_state());
-            add("max_cell_number", id(jbd_max_cell_number).state, id(jbd_max_cell_number).has_state());
-            add("temp1", id(jbd_temp1).state, id(jbd_temp1).has_state());
-            add("temp2", id(jbd_temp2).state, id(jbd_temp2).has_state());
-            add("cell_voltage_1", id(jbd_cell_voltage_1).state, id(jbd_cell_voltage_1).has_state());
-            add("cell_voltage_2", id(jbd_cell_voltage_2).state, id(jbd_cell_voltage_2).has_state());
-            add("cell_voltage_3", id(jbd_cell_voltage_3).state, id(jbd_cell_voltage_3).has_state());
-            add("cell_voltage_4", id(jbd_cell_voltage_4).state, id(jbd_cell_voltage_4).has_state());
-
-            if (first) {
-              ESP_LOGW("JBD_INFLUX", "Keine numerischen BMS-Werte zum Schreiben vorhanden.");
-              return std::string("");
-            }
-
-            line += " ";
-            line += std::to_string(id(jbd_sample_epoch));
-            ESP_LOGI("JBD_INFLUX", "Schreibe BMS-Messsatz mit Epoch %lu",
-                     static_cast<unsigned long>(id(jbd_sample_epoch)));
-            return line;
-          on_response:
-            then:
-              - lambda: |-
-                  if (response->status_code >= 200 && response->status_code < 300) {
-                    ESP_LOGI("JBD_INFLUX", "InfluxDB Write OK: HTTP %d",
-                             response->status_code);
-                  } else {
-                    ESP_LOGE("JBD_INFLUX", "InfluxDB Write fehlgeschlagen: HTTP %d",
-                             response->status_code);
-                  }
-          on_error:
-            then:
-              - logger.log:
-                  level: ERROR
-                  tag: JBD_INFLUX
-                  format: "InfluxDB nicht erreichbar; dieser Messsatz wurde nicht gespeichert."
-
 
   # ----------------------------------------------------------
   # CC1101 ALLGEMEINER SUCHLAUF
