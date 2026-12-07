@@ -37,17 +37,14 @@ esphome:
                 condition:
                   wifi.connected:
                 timeout: 45s
+            - lambda: id(ntp_sync_done) = false;
             - wait_until:
                 condition:
-                  lambda: |-
-                    auto now = id(sntp_time).now();
-                    return now.is_valid() && now.timestamp > 1700000000;
+                  lambda: return id(ntp_sync_done);
                 timeout: 45s
             - if:
                 condition:
-                  lambda: |-
-                    auto now = id(sntp_time).now();
-                    return now.is_valid() && now.timestamp > 1700000000;
+                  lambda: return id(ntp_sync_done);
                 then:
                   - ds3231.write_time:
                       id: rtc_time
@@ -114,6 +111,11 @@ time:
       - de.pool.ntp.org
       - europe.pool.ntp.org
       - pool.ntp.org
+    on_time_sync:
+      then:
+        - lambda: |-
+            id(ntp_sync_done) = true;
+            ESP_LOGI("rtc", "SNTP-Zeitabgleich erfolgreich empfangen.");
 
 
 esp32_ble_tracker:
@@ -150,6 +152,11 @@ globals:
     initial_value: "false"
 
   - id: wifi_sync_required
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: ntp_sync_done
     type: bool
     restore_value: no
     initial_value: "false"
