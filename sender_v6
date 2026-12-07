@@ -1,4 +1,4 @@
-# Code-Version: v6-rtc-ntp-on-new-build-r0
+# Code-Version: v6-rtc-ntp-history-ha-r1
 
 substitutions:
   device_name: jbd-bms-v6-auto
@@ -10,7 +10,7 @@ substitutions:
 
 esphome:
   name: ${device_name}
-  friendly_name: JBD BMS v6 Autoakku r0
+  friendly_name: JBD BMS v6 Autoakku r1
   comment: JBD BLE zu 433MHz mit DS3231 Stundenwecker und Deep Sleep
   on_boot:
     priority: 200
@@ -709,8 +709,8 @@ interval:
               ESP_LOGI("HISTORY", "Historischer Datensatz %u/%u gesendet",
                        record + 1, id(history_count));
 
-              // Dem Empfänger Zeit für den InfluxDB-Write geben, bevor
-              // der nächste Datensatz seinen RAM-Puffer belegt.
+              // Dem Empfänger Zeit zum dauerhaften Speichern in Home Assistant geben,
+              // bevor der nächste historische Datensatz gesendet wird.
               App.feed_wdt();
               delay(9000);
               App.feed_wdt();
