@@ -1,7 +1,7 @@
 # Code-Version: v5-receiver-build-fix-r0
 esphome:
   name: c6-allinone
-  friendly_name: C6 All-in-One v5 BMS + Funk r1
+  friendly_name: C6 All-in-One v5 BMS + Funk r0
   comment: Geschirrspüler + 433MHz + JBD-BMS + 868MHz Scanner + Qundis wM-Bus
 
 esp32:
