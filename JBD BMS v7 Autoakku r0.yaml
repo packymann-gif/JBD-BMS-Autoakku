@@ -95,6 +95,20 @@ esphome:
                      now.year, now.month, now.day_of_month,
                      now.hour, now.minute, now.second);
           }
+      # DS18B20 nach der ersten Messung einmalig beim Hochfahren protokollieren.
+      - delay: 6s
+      - if:
+          condition:
+            lambda: 'return id(water_temperature_ds).has_state();'
+          then:
+            - lambda: |-
+                ESP_LOGI("temperature", "Wassertemperatur beim Start: %.1f °C",
+                         id(water_temperature_ds).state);
+          else:
+            - logger.log:
+                level: WARN
+                tag: temperature
+                format: "DS18B20: Beim Start kein Temperaturwert verfügbar."
 
 esp32:
   variant: esp32c6
@@ -721,7 +735,7 @@ interval:
             send_number(20, id(bms_cell4).state, 1000);
 
           // Wassertemperatur: Sensor-ID 21, Zehntelgrad Celsius.
-          if (id(water_temperature).has_state())
+          if (id(water_temperature_ds).has_state())
             send_number(21, id(water_temperature_ds).state, 10);
 
           // STATUSWERTE
