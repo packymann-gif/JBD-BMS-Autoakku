@@ -102,8 +102,53 @@ esphome:
             lambda: 'return id(water_temperature_ds).has_state();'
           then:
             - lambda: |-
+                const float value = id(water_temperature_ds).state;
                 ESP_LOGI("temperature", "Wassertemperatur beim Start: %.1f °C",
-                         id(water_temperature_ds).state);
+                         value);
+
+                // Ein Temperaturtelegramm direkt nach jedem Aufwachen:
+                // damit stündlich im Normalbetrieb, ohne eigenes Aufwachintervall.
+                const float scaled = value * 10.0f;
+                if (!std::isfinite(value) ||
+                    scaled < -32768.0f || scaled > 32767.0f)
+                  return;
+
+                const int16_t raw = (int16_t) lroundf(scaled);
+                uint8_t packet[5] = {
+                  0xA5, 21,
+                  (uint8_t)(((uint16_t)raw) >> 8),
+                  (uint8_t)(((uint16_t)raw) & 0xFF),
+                  0
+                };
+
+                uint8_t crc = 0;
+                for (uint8_t i = 0; i < 4; i++) {
+                  crc ^= packet[i];
+                  for (uint8_t bit = 0; bit < 8; bit++) {
+                    if (crc & 0x80)
+                      crc = (uint8_t)((crc << 1) ^ 0x07);
+                    else
+                      crc = (uint8_t)(crc << 1);
+                  }
+                }
+                packet[4] = crc;
+
+                auto call = id(rf_tx).transmit();
+                auto *data = call.get_data();
+                data->item(4000, 4000);
+                for (uint8_t byte : packet) {
+                  for (int8_t bit = 7; bit >= 0; bit--) {
+                    if (byte & (1U << bit))
+                      data->item(800, 400);
+                    else
+                      data->item(400, 800);
+                  }
+                }
+                data->item(400, 10000);
+                call.set_send_times(3);
+                call.set_send_wait(50);
+                call.perform();
+                ESP_LOGI("rf_tx", "Wassertemperatur (ID 21) beim Aufwachen gesendet: %.1f °C", value);
           else:
             - logger.log:
                 level: WARN
@@ -864,9 +909,9 @@ interval:
                 id: deep_sleep_control
                 sleep_duration: !lambda "return id(sleep_ms);"
 
-  # Temperatur-Log alle 10 Sekunden nur waehrend des ohnehin aktiven Heizbetriebs.
+  # Temperatur-Log nur waehrend des ohnehin aktiven Heizbetriebs.
   # Dieses Intervall weckt den ESP nicht aus Deep Sleep auf.
-  - interval: 10s
+  - interval: 60s
     then:
       - if:
           condition:
@@ -878,9 +923,9 @@ interval:
                 format: "Wassertemperatur: %.1f °C"
                 args: ["id(water_temperature_ds).state"]
 
-  # Wassertemperatur unabhängig vom BMS übertragen.
-  # Läuft auch dann, wenn die BLE-Verbindung zum JBD-BMS fehlt.
-  - interval: 5s
+  # Im aktiven Heizbetrieb Temperatur einmal pro Minute senden.
+  # Der ESP bleibt dabei ohnehin wach; dieses Intervall weckt ihn nicht aus Deep Sleep.
+  - interval: 60s
     then:
       - if:
           condition:
@@ -934,4 +979,4 @@ interval:
                 call.set_send_wait(50);
                 call.perform();
 
-                ESP_LOGI("rf_tx", "Wassertemperatur unabhängig vom BMS gesendet: %.1f °C", value);
+                ESP_LOGI("rf_tx", "Wassertemperatur (ID 21) minütlich im Heizbetrieb gesendet: %.1f °C", value);
