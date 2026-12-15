@@ -1,8 +1,14 @@
-# Code-Version: v6-receiver-ha-history-r2
+# Code-Version: v7-receiver-ha-history-r5-mailbox
 esphome:
   name: c6-allinone
-  friendly_name: C6 All-in-One v6 BMS + Funk r2
+  friendly_name: C6 All-in-One v7 BMS + Funk r5
   comment: Geschirrspüler + 433MHz + JBD-BMS + 868MHz Scanner + Qundis wM-Bus
+ # mit Sender für Standheizung
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          id(briefkasten_status).publish_state("Geschlossen / OK / ruhend");
 
 esp32:
   board: esp32-c6-devkitc-1
@@ -34,7 +40,65 @@ wifi:
 
 captive_portal:
 
-
+# 100000010000001100000000 trockenfutter
+# 110000010000001100000001 power drücken umschaltmodus
+# 000001000000000000000000 power loslassen umschaltmodus
+# 101000010000001100000010 tür
+# 100100010000001100000100 automatik
+# 100010010000001100001000 Eco
+# 100001010000001100010000 1h Schnell
+# 100000110000001100100000 Intensiv
+# 100000011000001101000000 Nacht
+# 100000010100001110000000 App Remote
+# 100000010010001100000011 Start Stopp drücken umschaltmodus
+# 000000001000000000000000 Start Stopp loslassen umschaltmodus
+# 100000010000001100001011 Duftspender 1 an
+# 100000010000001100001100 Duftspender 1 aus
+# 100000010000001100001101 Duftspender 2 an
+# 100000010000001100001110 Duftspender 2 aus
+# 100000010000001100001111 Mudiro Standheizung 2026 relais an
+# 100000010000001100010001 Mudiro Standheizung 2026 relais aus
+# 100000010000001100010010
+# 100000010000001100010011
+# 100000010000001100010100
+# 100000010000001100010101
+# 100000010000001100010110
+# 100000010000001100010111
+# 100000010000001100011000
+# 100000010000001100011001
+# 100000010000001100011010
+# 100000010000001100011011
+# 100000010000001100011100
+# 100000010000001100011101
+# 100000010000001100011110
+# 100000010000001100011111
+# 100000010000001100100001
+# 100000010000001100100010
+# 100000010000001100100011
+# 100000010000001100100100
+# 100000010000001100100101
+# 011010110101001011001101
+# 011010110101001011001110
+# 011010110101001011001111
+# 011010110101001011010000
+# 011010110101001011010001
+# 011010110101001011010010
+# 011010110101001011010011
+# 011010110101001011010100
+# 011010110101001011010101
+# 011010110101001011010110
+# 011010110101001011010111
+# 011010110101001011011000
+# 011010110101001011011001
+# 011010110101001011011010
+# 011010110101001011011011
+# 011010110101001011011100
+# 011010110101001011011101
+# 011010110101001011011110
+# 011010110101001011011111
+# 011010110101001011100000
+# 011110000011001001010010 Briefkastenklappe Fernbedienung
+  
 # ============================================================
 # EXTERNE KOMPONENTE
 # ============================================================
@@ -129,6 +193,23 @@ remote_receiver:
   on_rc_switch:
     then:
       - lambda: |-
+          // --------------------------------------------------
+          // BRIEFKASTEN: EV1527, 24 Bit, Protokoll 1
+          // 011110000011001001010010
+          // --------------------------------------------------
+          if (x.protocol == 1 && x.code == 0b011110000011001001010010) {
+            const uint32_t now = millis();
+            id(briefkasten_last_rx_ms) = now;
+
+            if (!id(briefkasten_active)) {
+              id(briefkasten_active) = true;
+              id(briefkasten_start_ms) = now;
+              id(briefkasten_status).publish_state("Geöffnet (Funkempfang)");
+              ESP_LOGI("BRIEFKASTEN", "Klappenöffnung erkannt - 433-MHz-Signal empfangen");
+            }
+            return;
+          }
+
           // Nur unser 40-Bit-BMS-Protokoll berücksichtigen.
           if (x.protocol != 1) {
             return;
@@ -420,6 +501,12 @@ remote_receiver:
             case 20:
               id(jbd_cell_voltage_4).publish_state(raw_unsigned / 1000.0f);
               break;
+
+            case 21:
+              id(water_temperature).publish_state(raw_signed / 10.0f);
+              ESP_LOGI("JBD_RF", "Wassertemperatur: %.1f °C",
+                       raw_signed / 10.0f);
+              break;
           }
 
           // Nach dem letzten numerischen Messwert ist der Snapshot komplett.
@@ -592,13 +679,29 @@ remote_transmitter:
     number: GPIO3
     inverted: false
   carrier_duty_percent: 100%
-  non_blocking: false
+  non_blocking: true
 
 # ============================================================
 # GLOBALE VARIABLEN
 # ============================================================
 
 globals:
+
+  # Briefkasten: Zeitmarken und Zustand der 433-MHz-Sendung
+  - id: briefkasten_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: briefkasten_start_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: briefkasten_last_rx_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
   - id: jbd_message_count
     type: uint8_t
     initial_value: '0'
@@ -892,6 +995,15 @@ sensor:
     update_interval: never
 
   - platform: template
+    name: "Wassertemperatur Standheizung"
+    id: water_temperature
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+
+  - platform: template
     name: "JBD Zellspannung 1"
     id: jbd_cell_voltage_1
     unit_of_measurement: "V"
@@ -1001,6 +1113,12 @@ binary_sensor:
 # ============================================================
 
 text_sensor:
+
+  - platform: template
+    name: "Briefkastenklappe Status"
+    id: briefkasten_status
+    icon: "mdi:mailbox"
+    update_interval: never
   - platform: template
     name: "JBD BMS History Event"
     id: jbd_bms_history_event
@@ -1218,7 +1336,7 @@ switch:
   # ----------------------------------------------------------
 
   - platform: template
-    name: "Geschirrspüler 433 MHz - 15 Minuten"
+    name: "433 MHz - Geschirrspüler 15 Minuten"
     id: rf_5min_switch
     optimistic: true
 
@@ -1235,6 +1353,69 @@ switch:
 
       - script.stop: rf_program
       - script.stop: rf_timeout
+
+  # ----------------------------------------------------------
+  # 433 MHz SENDER-Schalter Standheizung
+  # ----------------------------------------------------------
+############  programmiercode für relay on
+#  - platform: template
+#    name: "433 MHz - Standheizung progr relais an" #an
+#    optimistic: true
+#    restore_mode: ALWAYS_OFF
+#    turn_on_action:
+#      - remote_transmitter.transmit_rc_switch_raw:
+#          code: "100000010000001100001111"   #relais on
+#          protocol:
+#            pulse_length: 320
+#          repeat:
+#            times: 3
+#            wait_time: 0s
+
+############  programmiercode für relay ous
+#  - platform: template
+#    name: "433 MHz - Standheizung progr relais aus" #an
+#    optimistic: true
+#    restore_mode: ALWAYS_OFF
+#    turn_on_action:
+#      - remote_transmitter.transmit_rc_switch_raw:
+#          code: "100000010000001100010001"   #relais ous
+#          protocol:
+#            pulse_length: 320
+#          repeat:
+#            times: 3
+#            wait_time: 0s
+
+
+  # Standheizung schaltet mit 3 Sek Tastendruck ein und aus
+
+  - platform: template
+    name: "433 MHz - Standheizung an/aus"
+    id: rf_code_3s
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      # Einschaltcode nur ca. 1 Sekunde senden
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100001111"   #relais on
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 24
+            wait_time: 0s
+
+      # Nicht blockierende Wartezeit von 3 Sekunden
+      - delay: 3s
+
+      # Danach relais off senden
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100010001"    #relais off
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 24
+            wait_time: 0s
+
+      - switch.turn_off: rf_code_3s
 
 # ============================================================
 # 433 MHz SENDETASTEN
@@ -1254,7 +1435,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Power"
+    name: "433 MHz - Geschirrspüler Power"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "110000010000001100000001"
@@ -1273,7 +1454,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Tür"
+    name: "433 MHz - Geschirrspüler Tür"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "101000010000001100000010"
@@ -1284,7 +1465,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Automatik"
+    name: "433 MHz - Geschirrspüler Automatik"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100100010000001100000100"
@@ -1295,7 +1476,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Eco"
+    name: "433 MHz - Geschirrspüler Eco"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100010010000001100001000"
@@ -1306,7 +1487,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - 1h Schnell"
+    name: "433 MHz - Geschirrspüler 1h Schnell"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100001010000001100010000"
@@ -1317,7 +1498,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Intensiv"
+    name: "433 MHz - Geschirrspüler Intensiv"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100000110000001100100000"
@@ -1328,7 +1509,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Nacht"
+    name: "433 MHz - Geschirrspüler Nacht"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100000011000001101000000"
@@ -1339,7 +1520,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - App Remote"
+    name: "433 MHz - Geschirrspüler App Remote"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100000010100001110000000"
@@ -1350,7 +1531,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Start"
+    name: "433 MHz - Geschirrspüler Start"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100000010010001100000011"
@@ -1369,7 +1550,7 @@ button:
             wait_time: 0s
 
   - platform: template
-    name: "433 MHz - Pause"
+    name: "433 MHz - Geschirrspüler Pause"
     on_press:
       - remote_transmitter.transmit_rc_switch_raw:
           code: "100000010010001100000011"
@@ -1577,3 +1758,40 @@ script:
     then:
       - delay: 15min
       - switch.turn_off: rf_5min_switch
+
+
+# ============================================================
+# BRIEFKASTEN: GESCHLOSSEN / GEÖFFNET / TIMEOUT
+# ============================================================
+
+interval:
+  - interval: 250ms
+    then:
+      - lambda: |-
+          if (!id(briefkasten_active))
+            return;
+
+          const uint32_t now = millis();
+          const uint32_t seit_start =
+              (uint32_t)(now - id(briefkasten_start_ms));
+          const uint32_t seit_letztem_funk =
+              (uint32_t)(now - id(briefkasten_last_rx_ms));
+
+          // Der Sender sendet beim Öffnen wiederholt.
+          // Verstummt er vor Ablauf der 55 s, werten wir das
+          // als geschlossen (Klappe wurde vorher zugemacht).
+          if (seit_letztem_funk >= 2000UL) {
+            id(briefkasten_active) = false;
+
+            if (seit_start >= 55000UL) {
+              id(briefkasten_status).publish_state(
+                "Timeout – vermutlich noch offen");
+              ESP_LOGW("BRIEFKASTEN",
+                       "Timeout: Sendung nach ca. 55 s beendet; Klappe vermutlich noch offen");
+            } else {
+              id(briefkasten_status).publish_state(
+                "Geschlossen / OK / ruhend");
+              ESP_LOGI("BRIEFKASTEN",
+                       "Funkempfang beendet vor Timeout - Klappe als geschlossen gewertet");
+            }
+          }
