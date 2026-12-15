@@ -734,9 +734,7 @@ interval:
           if (id(bms_cell4).has_state())
             send_number(20, id(bms_cell4).state, 1000);
 
-          // Wassertemperatur: Sensor-ID 21, Zehntelgrad Celsius.
-          if (id(water_temperature_ds).has_state())
-            send_number(21, id(water_temperature_ds).state, 10);
+          // Wassertemperatur wird separat und BMS-unabhängig übertragen.
 
           // STATUSWERTE
 
@@ -879,3 +877,61 @@ interval:
                 tag: temperatur
                 format: "Wassertemperatur: %.1f °C"
                 args: ["id(water_temperature_ds).state"]
+
+  # Wassertemperatur unabhängig vom BMS übertragen.
+  # Läuft auch dann, wenn die BLE-Verbindung zum JBD-BMS fehlt.
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(heater_active).has_state() &&
+                     id(heater_active).state &&
+                     id(water_temperature_ds).has_state();
+          then:
+            - lambda: |-
+                const float value = id(water_temperature_ds).state;
+                if (!std::isfinite(value))
+                  return;
+
+                const float scaled = value * 10.0f;
+                if (scaled < -32768.0f || scaled > 32767.0f)
+                  return;
+
+                const int16_t raw = (int16_t) lroundf(scaled);
+                uint8_t packet[5] = {
+                  0xA5, 21,
+                  (uint8_t)(((uint16_t)raw) >> 8),
+                  (uint8_t)(((uint16_t)raw) & 0xFF),
+                  0
+                };
+
+                uint8_t crc = 0;
+                for (uint8_t i = 0; i < 4; i++) {
+                  crc ^= packet[i];
+                  for (uint8_t bit = 0; bit < 8; bit++) {
+                    if (crc & 0x80)
+                      crc = (uint8_t)((crc << 1) ^ 0x07);
+                    else
+                      crc = (uint8_t)(crc << 1);
+                  }
+                }
+                packet[4] = crc;
+
+                auto call = id(rf_tx).transmit();
+                auto *data = call.get_data();
+                data->item(4000, 4000);
+                for (uint8_t byte : packet) {
+                  for (int8_t bit = 7; bit >= 0; bit--) {
+                    if (byte & (1U << bit))
+                      data->item(800, 400);
+                    else
+                      data->item(400, 800);
+                  }
+                }
+                data->item(400, 10000);
+                call.set_send_times(3);
+                call.set_send_wait(50);
+                call.perform();
+
+                ESP_LOGI("rf_tx", "Wassertemperatur unabhängig vom BMS gesendet: %.1f °C", value);
