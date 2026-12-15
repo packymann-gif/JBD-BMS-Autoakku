@@ -1,16 +1,19 @@
-# Code-Version: v6-rtc-ntp-history-ha-r1
+# Code-Version: v7-ntc-heater-continuous-rf
 
 substitutions:
   device_name: jbd-bms-v6-auto
   bms_mac: "A4:C1:37:53:FD:0F"
-  #bms_password: "224666"
+  # Werte aus dem funktionierenden W3230-Temperaturtest
+  r_pulldown: "10000.0"
+  r_teiler: "1470000.0"
+  #bms_password: !secret bms_password
 
   # Der DS3231 löst den stündlichen Weckzeitpunkt aus.
   # RTC-Zeitbasis: UTC; ESPHome stellt Europe/Berlin lokal dar.
 
 esphome:
   name: ${device_name}
-  friendly_name: JBD BMS v6 Autoakku r1
+  friendly_name: JBD BMS v7 Autoakku r0
   comment: JBD BLE zu 433MHz mit DS3231 Stundenwecker und Deep Sleep
   on_boot:
     priority: 200
@@ -174,9 +177,14 @@ remote_transmitter:
 
 deep_sleep:
   id: deep_sleep_control
-  # Zeitgesteuertes Aufwachen statt GPIO5-Interrupt: verhindert Pin-Doppelbelegung.
-  sleep_duration: 1h
-
+  # PC817 an GPIO4: aktiv LOW. Weckt aus Deep Sleep und verhindert Schlaf,
+  # solange die Standheizung eingeschaltet ist.
+  wakeup_pin:
+    number: GPIO4
+    inverted: true
+    allow_other_uses: true
+  wakeup_pin_mode: KEEP_AWAKE
+  
 globals:
   - id: tx_done
     type: bool
@@ -208,6 +216,26 @@ globals:
     type: uint32_t
     restore_value: no
     initial_value: "1000"
+
+  - id: heater_packet_sent
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+  - id: next_tx_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  - id: history_hour_key
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+
+  - id: history_sent_day
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
 
   # 12 stündliche Messsätze: 12 Zeitstempel + 12 x 20 skalierte Messwerte.
   # Hex-kodierte Strings sind flash-restaurierbar; C++-Arrays sind es nicht.
@@ -319,7 +347,78 @@ sensor:
       id: bms_cell4
       name: "Zellspannung 4"
 
+  # W3230-NTC-Messung, exakt nach dem funktionierenden Testprogramm.
+  - platform: adc
+    pin: GPIO2
+    id: u_ntc
+    name: "U NTC"
+    internal: true
+    attenuation: 12db
+    samples: 64
+    update_interval: 2s
+    accuracy_decimals: 3
+
+  - platform: adc
+    pin: GPIO1
+    id: u_vcc
+    name: "U VCC"
+    internal: true
+    attenuation: 12db
+    samples: 64
+    update_interval: 2s
+    accuracy_decimals: 3
+
+  - platform: template
+    id: r_ntc
+    name: "R NTC"
+    internal: true
+    unit_of_measurement: "Ω"
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      float vcc = id(u_vcc).state;
+      if (!(vcc > 2.0f)) {
+        ESP_LOGW("w3230", "VCC-Kanal zu niedrig: Thermostat an? Verdrahtung?");
+        return NAN;
+      }
+      float v = id(u_ntc).state / vcc;
+      if (!(v > 0.01f && v < 0.985f)) {
+        ESP_LOGW("w3230", "Fuehler offen, Kurzschluss oder falsch verdrahtet");
+        return NAN;
+      }
+      float r_eff = (${r_pulldown} * ${r_teiler}) / (${r_pulldown} + ${r_teiler});
+      return r_eff * (1.0f / v - 1.0f);
+
+  - platform: ntc
+    sensor: r_ntc
+    id: water_temperature
+    name: "Wassertemperatur"
+    accuracy_decimals: 1
+    calibration:
+      b_constant: 3870
+      reference_temperature: 25°C
+      reference_resistance: 10kOhm
+    filters:
+      - offset: 0.0
+      - sliding_window_moving_average:
+          window_size: 5
+          send_every: 1
+
 binary_sensor:
+  - platform: gpio
+    id: heater_active
+    name: "Standheizung aktiv"
+    pin:
+      number: GPIO4
+      allow_other_uses: true
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on: 100ms
+      - delayed_off: 100ms
+
   - platform: jbd_bms_ble
     jbd_bms_ble_id: jbd_bms
 
@@ -391,9 +490,30 @@ interval:
             return;
 
           const uint32_t elapsed = millis();
+          const bool heater_on =
+              id(heater_active).has_state() && id(heater_active).state;
+
+          // Wenn die Heizung nach einer laufenden Sendung ausgeht:
+          // zurück zum normalen Stundenrhythmus.
+          if (id(heater_packet_sent) && !heater_on) {
+            auto stop_time = id(rtc_time).now();
+            if (stop_time.is_valid()) {
+              const uint32_t seconds_to_hour = 3600 - (stop_time.timestamp % 3600);
+              id(sleep_ms) = seconds_to_hour * 1000UL;
+            } else {
+              id(sleep_ms) = 3600000UL;
+            }
+            ESP_LOGI("rf_tx", "Standheizung AUS. Zurueck zum Stundenrhythmus.");
+            id(tx_done) = true;
+            return;
+          }
+
+          // Bei aktiver Heizung wird das vollständige Datenpaket fortlaufend
+          // wiederholt. Die Pause beginnt erst NACH dem fertig gesendeten Paket.
+          if (heater_on && (int32_t)(millis() - id(next_tx_ms)) < 0)
+            return;
 
           // Mindestens 30 Sekunden für BLE-Auslesen.
-          // Nach spätestens 40 Sekunden ohne BMS wird geschlafen.
           if (elapsed < 30000)
             return;
 
@@ -402,13 +522,31 @@ interval:
             if (elapsed < 40000)
               return;
 
-            id(sleep_ms) = 1000;
+            if (heater_on) {
+              // Im Heizbetrieb wach bleiben und BMS-Verbindung weiter versuchen.
+              id(next_tx_ms) = millis() + 5000UL;
+              ESP_LOGW("rf_tx", "BMS noch nicht erreichbar. Neuer Versuch in 5 Sekunden; ESP bleibt wach.");
+              return;
+            }
+
+            // Ohne Standheizung bis zur nächsten vollen Stunde schlafen.
+            auto retry_time = id(rtc_time).now();
+            if (retry_time.is_valid()) {
+              const uint32_t seconds_to_hour = 3600 - (retry_time.timestamp % 3600);
+              id(sleep_ms) = seconds_to_hour * 1000UL;
+              ESP_LOGW("rf_tx", "BMS nicht erreichbar. Neuer Versuch in %u Sekunden zur nächsten vollen Stunde.",
+                       seconds_to_hour);
+            } else {
+              id(sleep_ms) = 3600000UL;
+              ESP_LOGW("rf_tx", "BMS nicht erreichbar und RTC ungültig. Neuer Versuch in einer Stunde.");
+            }
             id(tx_done) = true;
-            ESP_LOGW("rf_tx", "BMS nicht erreichbar. Gehe schlafen.");
             return;
           }
 
-          ESP_LOGI("rf_tx", "BMS-Daten werden uebertragen");
+          ESP_LOGI("rf_tx", heater_on
+                   ? "Standheizung EIN: BMS-Datenpaket wird gesendet"
+                   : "Standheizung AUS: Stunden-Datenpaket wird gesendet");
 
           // Telegramm:
           // A5 | Sensor-ID | Wert High | Wert Low | CRC-8
@@ -517,8 +655,12 @@ interval:
             ESP_LOGW("rtc", "Kein gültiger RTC-Zeitstempel; Messung wird ohne Zeitmarke gesendet.");
           }
 
-          // Aktuellen Messsatz dauerhaft im 12er-Ringpuffer sichern.
-          if (sample_time.is_valid()) {
+          // Höchstens einen Messsatz pro Stunde im 12er-Ringpuffer sichern.
+          // Bei dauerhaft aktivem Heizbetrieb läuft der Stundenverlauf weiter.
+          const uint32_t current_hour_key =
+              sample_time.is_valid() ? (sample_time.timestamp / 3600UL) : 0;
+          if (sample_time.is_valid() &&
+              current_hour_key != id(history_hour_key)) {
             const uint8_t slot = id(history_head);
             const uint16_t base = slot * 20;
             auto store_hex = [](std::string &buffer, size_t offset, uint32_t value, uint8_t digits) {
@@ -565,6 +707,7 @@ interval:
               id(history_count)++;
             ESP_LOGI("HISTORY", "Messsatz gespeichert: Slot %u, %u/12 vorhanden",
                      slot, id(history_count));
+            id(history_hour_key) = current_hour_key;
           }
 
           if (id(bms_total_voltage).has_state())
@@ -624,6 +767,10 @@ interval:
           if (id(bms_cell4).has_state())
             send_number(20, id(bms_cell4).state, 1000);
 
+          // Wassertemperatur: Sensor-ID 21, Zehntelgrad Celsius.
+          if (id(water_temperature).has_state())
+            send_number(21, id(water_temperature).state, 10);
+
           // STATUSWERTE
 
           send_binary(32, id(bms_online).state);
@@ -673,7 +820,8 @@ interval:
           // gespeicherten Stundenwerte senden. Europe/Berlin berücksichtigt CET/CEST.
           if (sample_time.is_valid() &&
               sample_time.hour == 3 && sample_time.minute == 0 &&
-              id(history_count) > 0) {
+              id(history_count) > 0 &&
+              (sample_time.timestamp / 86400UL) != id(history_sent_day)) {
             ESP_LOGI("HISTORY", "Starte Übertragung von %u historischen Messsätzen",
                      id(history_count));
             const uint8_t oldest =
@@ -715,14 +863,33 @@ interval:
               delay(9000);
               App.feed_wdt();
             }
+            id(history_sent_day) = sample_time.timestamp / 86400UL;
           }
 
-          // Restzeit bis zum nächsten Aufwachzyklus berechnen.
-          id(sleep_ms) = 1000;
-          id(tx_done) = true;
-
-          ESP_LOGI("rf_tx",
-                   "Uebertragung abgeschlossen. Naechster Messzyklus nach einer Stunde.");
+          // Im Heizbetrieb nach vollständigem Datenpaket erneut senden.
+          // Die Pause ist unabhängig von der Länge des gerade gesendeten Pakets.
+          id(heater_packet_sent) = true;
+          const bool heater_still_on =
+              id(heater_active).has_state() && id(heater_active).state;
+          if (heater_still_on) {
+            id(next_tx_ms) = millis();
+            ESP_LOGI("rf_tx", "Standheizung EIN: Datenpaket wird fortlaufend wiederholt.");
+          } else {
+            // Nach dem Messlauf immer an der nächsten vollen Stunde aufwachen.
+          // Die Berechnung erfolgt nach allen Funkübertragungen, damit sich deren
+          // Laufzeit nicht auf den nächsten Stundenzeitpunkt addiert.
+          auto schedule_time = id(rtc_time).now();
+          if (schedule_time.is_valid()) {
+            const uint32_t seconds_to_hour = 3600 - (schedule_time.timestamp % 3600);
+            id(sleep_ms) = seconds_to_hour * 1000UL;
+            ESP_LOGI("rf_tx", "Naechster Messzyklus in %u Sekunden zur naechsten vollen Stunde.",
+                     seconds_to_hour);
+          } else {
+            id(sleep_ms) = 3600000UL;
+            ESP_LOGW("rf_tx", "RTC ungueltig. Fallback: naechster Messzyklus in einer Stunde.");
+          }
+            id(tx_done) = true;
+          }
 
       - if:
           condition:
@@ -730,3 +897,18 @@ interval:
           then:
             - deep_sleep.enter:
                 id: deep_sleep_control
+                sleep_duration: !lambda "return id(sleep_ms);"
+
+  # Temperatur-Log alle 10 Sekunden nur waehrend des ohnehin aktiven Heizbetriebs.
+  # Dieses Intervall weckt den ESP nicht aus Deep Sleep auf.
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            lambda: return id(heater_active).has_state() && id(heater_active).state;
+          then:
+            - logger.log:
+                level: INFO
+                tag: temperatur
+                format: "Wassertemperatur: %.1f °C"
+                args: ["id(water_temperature).state"]
