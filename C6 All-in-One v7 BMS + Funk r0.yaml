@@ -195,6 +195,29 @@ remote_receiver:
     then:
       - lambda: |-
           // --------------------------------------------------
+          // GESCHIRRSPÜLER: Fernbedienungscode 24 Bit
+          // 010101010011010100000011 = 0x553503
+          // Bei aktivem Freigabeschalter Skript einmal auslösen.
+          // 10-s-Sperre verhindert Mehrfachstarts durch Wiederholungen.
+          // --------------------------------------------------
+          if (x.protocol == 1 && x.code == 0x553503 &&
+              id(dishwasher_remote_enabled).state) {
+            static uint32_t dishwasher_last_trigger_ms = 0;
+            const uint32_t now = millis();
+            if (dishwasher_last_trigger_ms == 0 ||
+                (uint32_t)(now - dishwasher_last_trigger_ms) >= 10000UL) {
+              dishwasher_last_trigger_ms = now;
+              ESP_LOGI("GESCHIRRSPUELER",
+                       "Fernbedienungscode erkannt - Intensivprogramm wird gestartet");
+              id(start_dishwasher_intensive).execute();
+            } else {
+              ESP_LOGD("GESCHIRRSPUELER",
+                       "Wiederholter Fernbedienungscode ignoriert");
+            }
+            return;
+          }
+
+          // --------------------------------------------------
           // BRIEFKASTEN: EV1527, 24 Bit, Protokoll 1
           // 011110000011001001010010
           // --------------------------------------------------
@@ -1195,6 +1218,13 @@ text_sensor:
 
 switch:
 
+  # Freigabe für den zusätzlichen Geschirrspüler-Fernbedienungscode
+  - platform: template
+    name: "Geschirrspüler Intensiv-Fernbedienung aktiv"
+    id: dishwasher_remote_enabled
+    optimistic: true
+    restore_mode: ALWAYS_ON
+
   # 433 MHz Scanner
   - platform: gpio
     name: "433 MHz Scanner"
@@ -1641,6 +1671,15 @@ button:
 # ============================================================
 
 script:
+
+  # Geschirrspüler-Intensivprogramm über Home Assistant starten
+  - id: start_dishwasher_intensive
+    mode: single
+    then:
+      - homeassistant.action:
+          action: script.turn_on
+          data:
+            entity_id: script.geschirrspuler_intensiv
 
   # ----------------------------------------------------------
   # CC1101 ALLGEMEINER SUCHLAUF
