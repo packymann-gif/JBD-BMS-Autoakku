@@ -36,8 +36,7 @@ wifi:
   power_save_mode: none
   ap:
     ssid: C6-All-In-One-Funker-Fallback
-    password: "vUFR(e4[Zn"
-
+    password: !secret wifi_password
 captive_portal:
 
 # 100000010000001100000000 trockenfutter
@@ -104,7 +103,9 @@ captive_portal:
 # ============================================================
 
 external_components:
-  - source: github://hn/esphome-mbus@main
+  # Auf einen kompatiblen Stand vor der API-Änderung vom 16.12.2026 fixiert.
+  # Dieser Stand enthält die cc1101-Komponente und verwendet radio_cc1101_id.
+  - source: github://hn/esphome-mbus@45241f07fe9865a20ff3a1c6eb118a0991b59106
     components: [mbus, cc1101]
 
 # ============================================================
@@ -1145,6 +1146,29 @@ text_sensor:
 
       return {"VERALTET"};
   
+  # Standheizung: 3 bis 10 A und letzter BMS-Funkempfang höchstens 5 Minuten alt
+  - platform: template
+    name: "Standheizung Status"
+    id: standheizung_status
+    icon: "mdi:car-defrost"
+    update_interval: 10s
+    lambda: |-
+      if (!id(jbd_has_received) || !id(jbd_current).has_state())
+        return {"Keine aktuellen Daten"};
+
+      const uint32_t funk_alter_ms =
+          (uint32_t)(millis() - id(jbd_last_rx_ms));
+
+      if (funk_alter_ms > 300000UL)
+        return {"Keine aktuellen Daten"};
+
+      const float strom = id(jbd_current).state;
+
+      if (strom >= -10.0f && strom <= -3.0f)
+        return {"Standheizung läuft"};
+
+      return {"Standheizung aus"};
+
   - platform: template
     name: "JBD Modell"
     id: jbd_model
@@ -1389,7 +1413,7 @@ switch:
   # Standheizung schaltet mit 3 Sek Tastendruck ein und aus
 
   - platform: template
-    name: "433 MHz - Standheizung an/aus"
+    name: "433 MHz - Standheizung an⁄aus"
     id: rf_code_3s
     optimistic: true
     restore_mode: ALWAYS_OFF
