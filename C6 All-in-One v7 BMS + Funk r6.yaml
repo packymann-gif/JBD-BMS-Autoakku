@@ -1,7 +1,7 @@
-# Code-Version: v7-receiver-ha-history-r5-mailbox
+
 esphome:
   name: c6-allinone
-  friendly_name: C6 All-in-One v7 BMS + Funk r5
+  friendly_name: C6 All-in-One v7 BMS + Funk r6
   comment: Geschirrspüler + 433MHz + JBD-BMS + 868MHz Scanner + Qundis wM-Bus
  # mit Sender für Standheizung
   on_boot:
@@ -391,7 +391,7 @@ remote_receiver:
             return;
           }
 
-          // Meldungen zählen: jede der 34 IDs nur einmal
+          // Meldungen zählen: jede der 35 IDs inklusive Temperatur-ID 21 nur einmal
           if (b1 == 1) {
             id(jbd_message_count) = 0;
             id(jbd_seen_mask) = 0;
@@ -401,6 +401,8 @@ remote_receiver:
 
           if (b1 >= 1 && b1 <= 20)
             idx = b1 - 1;
+          else if (b1 == 21)
+            idx = 34;
           else if (b1 >= 32 && b1 <= 41)
             idx = b1 - 12;
           else if (b1 >= 64 && b1 <= 67)
@@ -414,7 +416,7 @@ remote_receiver:
               id(jbd_message_count)++;
 
               id(jbd_last_message_count).publish_state(
-                std::to_string(id(jbd_message_count)) + " von 34"
+                std::to_string(id(jbd_message_count)) + " von 35"
               );
             }
           }
@@ -1169,7 +1171,7 @@ text_sensor:
 
       return {"VERALTET"};
   
-  # Standheizung: 3 bis 10 A und letzter BMS-Funkempfang höchstens 5 Minuten alt
+  # Standheizung: 3 bis 14 A und letzter BMS-Funkempfang unter 1 Minute alt
   - platform: template
     name: "Standheizung Status"
     id: standheizung_status
@@ -1182,12 +1184,12 @@ text_sensor:
       const uint32_t funk_alter_ms =
           (uint32_t)(millis() - id(jbd_last_rx_ms));
 
-      if (funk_alter_ms > 300000UL)
+      if (funk_alter_ms >= 60000UL)
         return {"Keine aktuellen Daten"};
 
       const float strom = id(jbd_current).state;
 
-      if (strom >= -10.0f && strom <= -3.0f)
+      if (strom >= -14.0f && strom <= -3.0f)
         return {"Standheizung läuft"};
 
       return {"Standheizung aus"};
@@ -1412,32 +1414,32 @@ switch:
   # 433 MHz SENDER-Schalter Standheizung
   # ----------------------------------------------------------
 ############  programmiercode für relay on
-#  - platform: template
-#    name: "433 MHz - Standheizung progr relais an" #an
-#    optimistic: true
-#    restore_mode: ALWAYS_OFF
-#    turn_on_action:
-#      - remote_transmitter.transmit_rc_switch_raw:
-#          code: "100000010000001100001111"   #relais on
-#          protocol:
-#            pulse_length: 320
-#          repeat:
-#            times: 3
-#            wait_time: 0s
+  - platform: template
+    name: "433 MHz - Standheizung progr relais an" #an
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100001111"   #relais on
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 3
+            wait_time: 0s
 
 ############  programmiercode für relay ous
-#  - platform: template
-#    name: "433 MHz - Standheizung progr relais aus" #an
-#    optimistic: true
-#    restore_mode: ALWAYS_OFF
-#    turn_on_action:
-#      - remote_transmitter.transmit_rc_switch_raw:
-#          code: "100000010000001100010001"   #relais ous
-#          protocol:
-#            pulse_length: 320
-#          repeat:
-#            times: 3
-#            wait_time: 0s
+  - platform: template
+    name: "433 MHz - Standheizung progr relais aus" #an
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "100000010000001100010001"   #relais ous
+          protocol:
+            pulse_length: 320
+          repeat:
+            times: 3
+            wait_time: 0s
 
 
   # Standheizung schaltet mit 3 Sek Tastendruck ein und aus
