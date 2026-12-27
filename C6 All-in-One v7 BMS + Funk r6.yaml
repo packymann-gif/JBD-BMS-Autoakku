@@ -1442,36 +1442,33 @@ switch:
             wait_time: 0s
 
 
-  # Standheizung schaltet mit 3 Sek Tastendruck ein und aus
-
+  # Standheizung: KR1201MINI im MOMENTARY-Modus.
+  # EIN: denselben Tastencode ca. 3 Sekunden wiederholen.
+  # AUS: denselben Tastencode ca. 1 Sekunde wiederholen.
+  # Die Wiederholungszahlen basieren auf dem Log: 24 Telegramme
+  # dauerten ungefähr 0,9 Sekunden (ca. 27/s).
   - platform: template
     name: "433 MHz - Standheizung an⁄aus"
     id: rf_code_3s
     optimistic: true
     restore_mode: ALWAYS_OFF
     turn_on_action:
-      # Einschaltcode nur ca. 1 Sekunde senden
       - remote_transmitter.transmit_rc_switch_raw:
-          code: "100000010000001100001111"   #relais on
+          code: "100000010000001100001111"
           protocol:
             pulse_length: 320
           repeat:
-            times: 24
+            times: 80
             wait_time: 0s
 
-      # Nicht blockierende Wartezeit von 3 Sekunden
-      - delay: 3s
-
-      # Danach relais off senden
+    turn_off_action:
       - remote_transmitter.transmit_rc_switch_raw:
-          code: "100000010000001100010001"    #relais off
+          code: "100000010000001100001111"
           protocol:
             pulse_length: 320
           repeat:
-            times: 24
+            times: 27
             wait_time: 0s
-
-      - switch.turn_off: rf_code_3s
 
 # ============================================================
 # 433 MHz SENDETASTEN
