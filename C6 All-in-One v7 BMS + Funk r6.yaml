@@ -8,7 +8,7 @@ esphome:
     priority: -100
     then:
       - lambda: |-
-          id(briefkasten_status).publish_state("Geschlossen / OK / ruhend");
+          id(briefkasten_status).publish_state("Deaktiviert (Freigabe aus)");
 
 esp32:
   board: esp32-c6-devkitc-1
@@ -221,7 +221,8 @@ remote_receiver:
           // BRIEFKASTEN: EV1527, 24 Bit, Protokoll 1
           // 011110000011001001010010
           // --------------------------------------------------
-          if (x.protocol == 1 && x.code == 0b011110000011001001010010) {
+          if (id(briefkasten_receiver_enabled).state &&
+              x.protocol == 1 && x.code == 0b011110000011001001010010) {
             const uint32_t now = millis();
             id(briefkasten_last_rx_ms) = now;
 
@@ -1220,6 +1221,32 @@ text_sensor:
 
 switch:
 
+  # ----------------------------------------------------------
+  # BRIEFKASTEN-EMPFÄNGER
+  # Werksseitig deaktiviert; Empfang nur bei eingeschaltetem Schalter.
+  # ----------------------------------------------------------
+  - platform: template
+    name: "Briefkastenempfänger aktiv"
+    id: briefkasten_receiver_enabled
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+    turn_on_action:
+      - lambda: |-
+          id(briefkasten_active) = false;
+          id(briefkasten_status).publish_state("Geschlossen / OK / ruhend");
+      - logger.log:
+          level: INFO
+          format: "Briefkastenempfänger aktiviert"
+
+    turn_off_action:
+      - lambda: |-
+          id(briefkasten_active) = false;
+          id(briefkasten_status).publish_state("Deaktiviert (Freigabe aus)");
+      - logger.log:
+          level: INFO
+          format: "Briefkastenempfänger deaktiviert"
+
   # Freigabe für den zusätzlichen Geschirrspüler-Fernbedienungscode
   - platform: template
     name: "Geschirrspüler Intensiv-Fernbedienung aktiv"
@@ -1830,7 +1857,8 @@ interval:
   - interval: 250ms
     then:
       - lambda: |-
-          if (!id(briefkasten_active))
+          if (!id(briefkasten_receiver_enabled).state ||
+              !id(briefkasten_active))
             return;
 
           const uint32_t now = millis();
