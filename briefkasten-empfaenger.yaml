@@ -1,0 +1,136 @@
+esphome:
+  name: briefkasten-empfaenger
+  friendly_name: Briefkasten Empfänger
+  comment: 433-MHz-Empfänger für die Briefkastenklappe
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          id(briefkasten_status).publish_state("Geschlossen / OK / ruhend");
+
+esp32:
+  board: esp32-c6-devkitc-1
+  variant: ESP32C6
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG
+  hardware_uart: USB_CDC
+
+api:
+  encryption:
+    key: !secret c6_allinone__encryption_key
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  output_power: 20dB
+  power_save_mode: none
+  ap:
+    ssid: Briefkasten-Empfaenger-Fallback
+    password: !secret wifi_password
+
+captive_portal:
+
+# ============================================================
+# 433 MHz BRIEFKASTEN-EMPFANG
+# ============================================================
+
+remote_receiver:
+  id: rf_receiver
+  pin:
+    number: GPIO1
+    inverted: false
+  dump:
+    - rc_switch
+  tolerance: 50%
+  filter: 250us
+  idle: 4ms
+
+  on_rc_switch:
+    then:
+      - lambda: |-
+          // BRIEFKASTEN: EV1527, 24 Bit, Protokoll 1
+          // 011110000011001001010010
+          if (x.protocol == 1 && x.code == 0b011110000011001001010010) {
+            const uint32_t now = millis();
+            id(briefkasten_last_rx_ms) = now;
+
+            if (!id(briefkasten_active)) {
+              id(briefkasten_active) = true;
+              id(briefkasten_start_ms) = now;
+              id(briefkasten_status).publish_state("Geöffnet (Funkempfang)");
+              ESP_LOGI("BRIEFKASTEN", "Klappenöffnung erkannt - 433-MHz-Signal empfangen");
+            }
+          }
+
+# ============================================================
+# BRIEFKASTEN: GLOBALE VARIABLEN
+# ============================================================
+
+globals:
+  - id: briefkasten_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+  - id: briefkasten_start_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+  - id: briefkasten_last_rx_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+# ============================================================
+# BRIEFKASTEN: STATUS
+# ============================================================
+
+text_sensor:
+  - platform: template
+    name: "Briefkastenklappe Status"
+    id: briefkasten_status
+    icon: "mdi:mailbox"
+    update_interval: never
+
+# ============================================================
+# BRIEFKASTEN: GESCHLOSSEN / GEÖFFNET / TIMEOUT
+# ============================================================
+
+interval:
+  - interval: 250ms
+    then:
+      - lambda: |-
+          if (!id(briefkasten_active))
+            return;
+
+          const uint32_t now = millis();
+          const uint32_t seit_start =
+              (uint32_t)(now - id(briefkasten_start_ms));
+          const uint32_t seit_letztem_funk =
+              (uint32_t)(now - id(briefkasten_last_rx_ms));
+
+          // Der Sender sendet beim Öffnen wiederholt.
+          // Verstummt er vor Ablauf der 55 s, werten wir das
+          // als geschlossen (Klappe wurde vorher zugemacht).
+          if (seit_letztem_funk >= 2000UL) {
+            id(briefkasten_active) = false;
+
+            if (seit_start >= 55000UL) {
+              id(briefkasten_status).publish_state(
+                "Timeout – vermutlich noch offen");
+              ESP_LOGW("BRIEFKASTEN",
+                       "Timeout: Sendung nach ca. 55 s beendet; Klappe vermutlich noch offen");
+            } else {
+              id(briefkasten_status).publish_state(
+                "Geschlossen / OK / ruhend");
+              ESP_LOGI("BRIEFKASTEN",
+                       "Funkempfang beendet vor Timeout - Klappe als geschlossen gewertet");
+            }
+          }
