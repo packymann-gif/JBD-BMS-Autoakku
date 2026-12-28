@@ -1,7 +1,7 @@
 
 esphome:
   name: c6-allinone
-  friendly_name: C6 All-in-One v7 BMS + Funk r6
+  friendly_name: C6 All-in-One v7 BMS + Funk r5 MOMENTARY
   comment: Geschirrspüler + 433MHz + JBD-BMS + 868MHz Scanner + Qundis wM-Bus
  # mit Sender für Standheizung
   on_boot:
@@ -530,7 +530,7 @@ remote_receiver:
 
             case 21:
               id(water_temperature).publish_state(raw_signed / 10.0f);
-              ESP_LOGI("JBD_RF", "Wassertemperatur: %.1f °C",
+              ESP_LOGI("JBD_RF", "Standheizung Temperatur: %.1f °C",
                        raw_signed / 10.0f);
               break;
           }
@@ -1021,7 +1021,7 @@ sensor:
     update_interval: never
 
   - platform: template
-    name: "Wassertemperatur Standheizung"
+    name: "Standheizung Temperatur"
     id: water_temperature
     unit_of_measurement: "°C"
     device_class: temperature
